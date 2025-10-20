@@ -21,26 +21,43 @@ class MinnesotaDataLoader:
         self.n_depths = 57  # Minnesota specific
         
     def load_static_features(self) -> pd.DataFrame:
-        """Load lake metadata with static features"""
+        """Load lake metadata with HydroLakes features"""
+        # Load original metadata for NLDAS paths
         metadata_path = self.config.base_path / 'lake_metadata.csv'
         metadata_df = pd.read_csv(metadata_path)
-        
-        # Required columns
-        required_cols = ['site_id', 'centroid_lon', 'centroid_lat', 'area', 'elevation']
-        
-        # Keep NLDAS path info if available
-        if 'driver_nldas_filepath' in metadata_df.columns:
-            required_cols.append('driver_nldas_filepath')
-        if 'driver_nldas_zipfile' in metadata_df.columns:
-            required_cols.append('driver_nldas_zipfile')
-        
-        # Drop rows with missing required features
-        metadata_df = metadata_df.dropna(subset=required_cols[:5])
-        
-        # Convert site_id to string
         metadata_df['site_id'] = metadata_df['site_id'].astype(str)
         
-        return metadata_df
+        # Load HydroLakes data
+        hydrolakes_df = pd.read_csv(self.config.hydrolakes_path)
+        hydrolakes_df['site_id'] = hydrolakes_df['site_id'].astype(str)
+        
+        # Define HydroLakes feature columns
+        hydrolakes_features = [
+            'Lake_type', 'Lake_area', 'Shore_len', 'Shore_dev', 
+            'Vol_total', 'Depth_avg', 'Dis_avg', 'Res_time', 
+            'Elevation', 'Slope_100', 'Wshd_area', 'Pour_long', 'Pour_lat'
+        ]
+        
+        # Keep NLDAS path columns from original metadata
+        nldas_cols = []
+        if 'driver_nldas_filepath' in metadata_df.columns:
+            nldas_cols.append('driver_nldas_filepath')
+        if 'driver_nldas_zipfile' in metadata_df.columns:
+            nldas_cols.append('driver_nldas_zipfile')
+        
+        # Merge metadata with HydroLakes (inner join to keep only matched lakes)
+        merged_df = pd.merge(
+            metadata_df[['site_id'] + nldas_cols],
+            hydrolakes_df[['site_id'] + hydrolakes_features],
+            on='site_id',
+            how='inner'
+        )
+        
+        print(f"Original metadata lakes: {len(metadata_df)}")
+        print(f"HydroLakes matched lakes: {len(hydrolakes_df)}")
+        print(f"Final merged lakes: {len(merged_df)}")
+        
+        return merged_df
     
     def load_glm_predictions(self) -> Tuple[Dict, Dict]:
         """

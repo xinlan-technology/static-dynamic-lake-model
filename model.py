@@ -69,22 +69,24 @@ class FeatureFusion(nn.Module):
             nn.Dropout(dropout)
         )
         
+        # Projection for 13 static features
         self.static_proj = nn.Sequential(
-            nn.Linear(static_dim, fusion_dim // 4),  # Smaller projection for static
-            nn.LayerNorm(fusion_dim // 4),
+            nn.Linear(static_dim, fusion_dim // 2), 
+            nn.LayerNorm(fusion_dim // 2),
             self._get_activation(activation),
             nn.Dropout(dropout)
         )
         
+        # Projection for embedding
         self.embedding_proj = nn.Sequential(
-            nn.Linear(embedding_dim, fusion_dim // 2),  # Medium projection for embedding
+            nn.Linear(embedding_dim, fusion_dim // 2),
             nn.LayerNorm(fusion_dim // 2),
             self._get_activation(activation),
             nn.Dropout(dropout)
         )
         
         # Fusion layers
-        total_dim = fusion_dim + fusion_dim // 4 + fusion_dim // 2
+        total_dim = fusion_dim + fusion_dim // 2 + fusion_dim // 2
         self.fusion = nn.Sequential(
             nn.Linear(total_dim, fusion_dim),
             nn.LayerNorm(fusion_dim),
@@ -113,7 +115,7 @@ class FeatureFusion(nn.Module):
         """
         Args:
             lstm_feat: [batch_size, lstm_dim]
-            static_feat: [batch_size, 4]
+            static_feat: [batch_size, 13]
             embedding_feat: [batch_size, 64]
         Returns:
             fused: [batch_size, fusion_dim]
@@ -232,7 +234,7 @@ class LakeTemperatureModel(nn.Module):
         Args:
             batch: Dictionary containing:
                 - met_features: [batch_size, 30, 7]
-                - static_features: [batch_size, 4]
+                - static_features: [batch_size, 13]
                 - embedding: [batch_size, 64]
         Returns:
             predictions: [batch_size, 57]
@@ -301,7 +303,7 @@ if __name__ == "__main__":
     batch_size = 4
     dummy_batch = {
         'met_features': torch.randn(batch_size, 30, 7),
-        'static_features': torch.randn(batch_size, 4),
+        'static_features': torch.randn(batch_size, 13),
         'embedding': torch.randn(batch_size, 64),
         'target_temps': torch.randn(batch_size, 57),
         'temp_mask': torch.ones(batch_size, 57, dtype=torch.bool)

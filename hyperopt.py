@@ -72,7 +72,7 @@ class HyperparameterOptimizer:
             # Fixed parameters
             'n_depths': self.config.fixed.n_depths,
             'met_input_dim': 7,
-            'static_dim': 4,
+            'static_dim': 13,
             'embedding_dim': 64,
             
             # Optimizable parameters
@@ -200,7 +200,7 @@ class HyperparameterOptimizer:
         model_config = {
             'n_depths': self.config.fixed.n_depths,
             'met_input_dim': 7,
-            'static_dim': 4,
+            'static_dim': 13,
             'embedding_dim': 64,
             'lstm_hidden_dim': best_params['lstm_hidden_dim'],
             'lstm_num_layers': best_params['lstm_num_layers'],

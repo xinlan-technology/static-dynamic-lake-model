@@ -84,7 +84,7 @@ class LakeTemperatureDataset(Dataset):
         
         # Extract features
         met_features = sample['met_features'].astype(np.float32)  # [30, 7]
-        static_features = sample['static_features'].astype(np.float32)  # [4]
+        static_features = sample['static_features'].astype(np.float32)  # [13]
         embedding = sample['embedding'].astype(np.float32)  # [64]
         
         # Target temperatures and mask
@@ -118,6 +118,27 @@ class DatasetBuilder:
         self.preprocessor = preprocessor
         self.n_depths = config.fixed.n_depths  # 57 for Minnesota
         
+        # Define HydroLakes features order
+        self.hydrolakes_features = [
+            'Lake_type', 'Lake_area', 'Shore_len', 'Shore_dev', 
+            'Vol_total', 'Depth_avg', 'Dis_avg', 'Res_time', 
+            'Elevation', 'Slope_100', 'Wshd_area', 'Pour_long', 'Pour_lat'
+        ]
+    
+    def _preprocess_static_features(self, features: np.ndarray) -> np.ndarray:
+        """Apply log transformation to skewed features"""
+        features = features.copy()
+        
+        # Log transform indices for: Lake_area(1), Shore_len(2), Vol_total(4), 
+        # Dis_avg(6), Res_time(7), Wshd_area(10)
+        log_indices = [1, 2, 4, 6, 7, 10]
+        
+        for idx in log_indices:
+            if features[idx] > 0:
+                features[idx] = np.log1p(features[idx])
+        
+        return features
+    
     def create_observation_samples(self) -> List[Dict]:
         """Create samples from observation data"""
         samples = []
@@ -143,13 +164,14 @@ class DatasetBuilder:
             if met_features is None:
                 continue
             
-            # Get static features
+            # Get static features from HydroLakes
             metadata_row = self.data['metadata'][
                 self.data['metadata']['site_id'] == site_id
             ].iloc[0]
-            static_features = metadata_row[
-                ['centroid_lon', 'centroid_lat', 'area', 'elevation']
-            ].values
+            
+            # Extract 13 HydroLakes features
+            static_features = metadata_row[self.hydrolakes_features].values.astype(np.float32)
+            static_features = self._preprocess_static_features(static_features)
             
             # Get embedding for the year
             year = pd.to_datetime(date).year
@@ -179,7 +201,7 @@ class DatasetBuilder:
             # Create sample
             samples.append({
                 'met_features': met_features,  # [30, 7]
-                'static_features': static_features,  # [4]
+                'static_features': static_features,  # [13]
                 'embedding': embedding,  # [64]
                 'target_temps': target_temps,  # [57]
                 'temp_mask': temp_mask,  # [57]
@@ -194,7 +216,7 @@ class DatasetBuilder:
         samples = []
         
         if sampling_rate is None:
-            sampling_rate = self.config.training.glm_sampling_rate  # Get from config
+            sampling_rate = self.config.training.glm_sampling_rate
         
         glm_data = self.data['glm_data']
         n_times = len(glm_data['times'])
@@ -221,18 +243,19 @@ class DatasetBuilder:
             ]
             if metadata_row.empty:
                 continue
-            static_features = metadata_row.iloc[0][
-                ['centroid_lon', 'centroid_lat', 'area', 'elevation']
-            ].values
+            
+            # Extract 13 HydroLakes features
+            static_features = metadata_row.iloc[0][self.hydrolakes_features].values.astype(np.float32)
+            static_features = self._preprocess_static_features(static_features)
             
             # Process only sampled time points
             for time_idx in time_indices:
-                if time_idx >= n_times:  # Boundary check
+                if time_idx >= n_times:
                     continue
                     
                 date = glm_data['times'][time_idx]
                 
-                # Check if in analysis range (2017-2020)
+                # Check if in analysis range
                 if not (pd.to_datetime(self.config.fixed.analysis_range[0]) <= 
                     pd.to_datetime(date) <= 
                     pd.to_datetime(self.config.fixed.analysis_range[1])):
@@ -256,7 +279,7 @@ class DatasetBuilder:
                 depths = glm_data['depths']
                 temp_mask = ~np.isnan(target_temps)
                 
-                # Also mask depths beyond lake's minimum valid depth
+                # Mask depths beyond lake's minimum valid depth
                 for i, depth in enumerate(depths):
                     if depth > min_valid_depth:
                         temp_mask[i] = False
@@ -267,7 +290,7 @@ class DatasetBuilder:
                 
                 samples.append({
                     'met_features': met_features,
-                    'static_features': static_features,
+                    'static_features': static_features,  # [13] instead of [4]
                     'embedding': embedding,
                     'target_temps': np.nan_to_num(target_temps, nan=0.0),
                     'temp_mask': temp_mask,
@@ -275,14 +298,7 @@ class DatasetBuilder:
                     'date': str(date)
                 })
         
-        # Calculate temporal coverage
-        if samples:
-            dates = pd.to_datetime([s['date'] for s in samples])
-            print(f"  Date range: {dates.min().date()} to {dates.max().date()}")
-            print(f"  Total samples after sampling: {len(samples)}")
-        
         return samples
-
         
     def _map_to_depths(self, obs_depths, obs_temps, target_depths, 
                       tolerance: float = 0.5) -> Tuple[np.ndarray, np.ndarray]:

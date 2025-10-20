@@ -16,7 +16,7 @@ class FixedConfig:
     
     # Data dimensions
     met_features: int = 7
-    static_features: int = 4
+    static_features: int = 13
     embedding_dim: int = 64
     
     # Paths
@@ -24,6 +24,7 @@ class FixedConfig:
     embedding_path: Path = Path('/content/drive/MyDrive/Lake_Embedding_Results/embeddings/')
     nldas_path: Path = Path('/content/drive/MyDrive/NLDAS_Daily_US/')
     output_path: Path = Path('/content/drive/MyDrive/Lake_Temperature_Models/')
+    hydrolakes_path: Path = Path('/content/drive/MyDrive/Lake_HydroLAKES_Matched/lakes_matched_hydrolakes.csv')
     
     # Time configuration
     lookback_days: int = 30  # Using 30 days of historical weather
