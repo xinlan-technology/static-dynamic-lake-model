@@ -23,6 +23,7 @@ class FixedConfig:
     base_path: Path = Path('/content/drive/MyDrive/Vertical Lake Temperature Data/')
     embedding_path: Path = Path('/content/drive/MyDrive/Lake_Embedding_Results/embeddings/')
     nldas_path: Path = Path('/content/drive/MyDrive/NLDAS_Daily_US/')
+    output_path: Path = Path('/content/drive/MyDrive/Lake_Temperature_Models/')
     
     # Time configuration
     lookback_days: int = 30  # Using 30 days of historical weather
@@ -30,6 +31,9 @@ class FixedConfig:
     # Data range
     data_range: tuple = ('2016-12-01', '2020-12-31')  # 1 month buffer for lookback period
     analysis_range: tuple = ('2017-01-01', '2020-12-31')  # Prediction range
+
+    # Summer months for filtering
+    summer_months: tuple = (6, 7, 8)  # June, July, August
 
 @dataclass
 class HyperParameters:
@@ -65,11 +69,11 @@ class HyperparameterSearch:
             'lstm_num_layers': ('int', 1, 3),
             'fusion_dim': ('categorical', [128, 256, 512]),
             'decoder_hidden_dim': ('categorical', [64, 128, 256]),
-            'dropout': ('float', 0.0, 0.5),
+            'dropout': ('float', 0.1, 0.3),  # Narrower range for stability
             'weight_decay': ('loguniform', 1e-6, 1e-3),
-            'batch_size': ('categorical', [16, 32, 64, 128]),
-            'learning_rate': ('loguniform', 1e-5, 1e-2),
-            'grad_clip_norm': ('float', 0.5, 5.0),
+            'batch_size': ('categorical', [32, 64, 128, 256]),
+            'learning_rate': ('loguniform', 5e-5, 5e-3),
+            'grad_clip_norm': ('float', 0.5, 2.0),
         }
     
     @staticmethod
@@ -95,20 +99,22 @@ class TrainingConfig:
     """Training configuration"""
     # Hardware
     device: str = 'cuda'
-    num_workers: int = 2
+    num_workers: int = 4
     
     # Training control
     max_epochs: int = 400
-    patience: int = 25
     
     # Two-stage training
     pretrain_epochs: int = 200
     finetune_epochs: int = 400
     
     # Data split
-    train_ratio: float = 0.8
-    val_ratio: float = 0.1
+    train_ratio: float = 0.7
+    val_ratio: float = 0.2
     test_ratio: float = 0.1
+
+    # GLM sampling rate
+    glm_sampling_rate: float = 0.1
     
     # Paths
     checkpoint_dir: Path = Path('./checkpoints/')
@@ -133,6 +139,7 @@ class Config:
         # Create directories
         self.training.checkpoint_dir.mkdir(exist_ok=True, parents=True)
         self.training.log_dir.mkdir(exist_ok=True, parents=True)
+        self.fixed.output_path.mkdir(exist_ok=True, parents=True) 
     
     def get_model_config(self):
         """Get model configuration dictionary"""
