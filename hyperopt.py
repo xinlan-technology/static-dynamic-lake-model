@@ -74,26 +74,26 @@ class HyperparameterOptimizer:
             'met_input_dim': 7,
             'static_dim': 13,
             'embedding_dim': 64,
+            'bidirectional': False,
             
             # Optimizable parameters
-            'lstm_hidden_dim': trial.suggest_categorical('lstm_hidden_dim', [64, 128, 256]),
-            'lstm_num_layers': trial.suggest_int('lstm_num_layers', 1, 3),
-            'bidirectional': trial.suggest_categorical('bidirectional', [True, False]),
-            'fusion_dim': trial.suggest_categorical('fusion_dim', [128, 256, 384]),
-            'decoder_hidden_dim': trial.suggest_categorical('decoder_hidden_dim', [128, 256]),
-            'dropout': trial.suggest_float('dropout', 0.0, 0.5, step=0.1),
-            'activation': trial.suggest_categorical('activation', ['relu', 'gelu', 'elu'])
+            'lstm_hidden_dim': trial.suggest_categorical('lstm_hidden_dim', [32, 64, 128]),
+            'lstm_num_layers': trial.suggest_int('lstm_num_layers', 1, 2),
+            'fusion_dim': trial.suggest_categorical('fusion_dim', [128, 256]),
+            'decoder_hidden_dim': trial.suggest_categorical('decoder_hidden_dim', [64, 128]),
+            'dropout': trial.suggest_float('dropout', 0.3, 0.5, step=0.1),
+            'activation': trial.suggest_categorical('activation', ['relu', 'gelu'])
         }
     
     def create_training_config(self, trial):
         """Create training configuration from trial suggestions"""
         return {
-            'batch_size': trial.suggest_categorical('batch_size', [32, 64, 128, 256]),
-            'learning_rate': trial.suggest_loguniform('learning_rate', 5e-5, 5e-3),
-            'weight_decay': trial.suggest_loguniform('weight_decay', 1e-6, 1e-3),
-            'grad_clip_norm': trial.suggest_float('grad_clip_norm', 0.5, 2.0),
-            'pretrain_epochs': 100,  # Fixed for hyperopt (faster optimization)
-            'finetune_epochs': 50,   # Fixed for hyperopt (faster optimization)
+            'batch_size': trial.suggest_categorical('batch_size', [32, 64, 128]),
+            'learning_rate': trial.suggest_loguniform('learning_rate', 1e-4, 1e-3), 
+            'weight_decay': trial.suggest_loguniform('weight_decay', 1e-4, 1e-2), 
+            'grad_clip_norm': trial.suggest_float('grad_clip_norm', 0.5, 1.5), 
+            'pretrain_epochs': 50,  # Fixed for hyperopt
+            'finetune_epochs': 100,   # Fixed for hyperopt
         }
     
     def objective(self, trial):
@@ -202,9 +202,9 @@ class HyperparameterOptimizer:
             'met_input_dim': 7,
             'static_dim': 13,
             'embedding_dim': 64,
+            'bidirectional': False,
             'lstm_hidden_dim': best_params['lstm_hidden_dim'],
             'lstm_num_layers': best_params['lstm_num_layers'],
-            'bidirectional': best_params['bidirectional'],
             'fusion_dim': best_params['fusion_dim'],
             'decoder_hidden_dim': best_params['decoder_hidden_dim'],
             'dropout': best_params['dropout'],

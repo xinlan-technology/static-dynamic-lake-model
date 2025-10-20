@@ -174,16 +174,24 @@ class DepthDecoder(nn.Module):
 
 
 class LakeTemperatureModel(nn.Module):
-    """Main model for lake temperature prediction"""
+    """Lake-aware temperature prediction model with attention"""
     
     def __init__(self, config: Dict):
         super().__init__()
         
-        # Extract dimensions from config
-        self.n_depths = config['n_depths']  # 57 for Minnesota
-        self.lookback_days = config.get('lookback_days', 30)
+        self.n_depths = config['n_depths']  # 57
         
-        # Create encoder
+        # Phase 1: Lake Type Identification
+        self.lake_identifier = nn.Sequential(
+            nn.Linear(config['static_dim'] + config['embedding_dim'], 128),  # 13+64 -> 128
+            nn.ReLU(),
+            nn.Dropout(config['dropout']),
+            nn.Linear(128, 64),
+            nn.ReLU(),
+            nn.Linear(64, 32)  # Lake type encoding
+        )
+        
+        # Phase 2: Weather Processing
         self.lstm_encoder = LSTMEncoder(
             input_dim=config['met_input_dim'],
             hidden_dim=config['lstm_hidden_dim'],
@@ -191,19 +199,23 @@ class LakeTemperatureModel(nn.Module):
             dropout=config['dropout'],
             bidirectional=config['bidirectional']
         )
-        
-        # Create feature fusion
         lstm_output_dim = config['lstm_hidden_dim'] * (2 if config['bidirectional'] else 1)
-        self.feature_fusion = FeatureFusion(
-            lstm_dim=lstm_output_dim,
-            static_dim=config['static_dim'],
-            embedding_dim=config['embedding_dim'],
-            fusion_dim=config['fusion_dim'],
-            dropout=config['dropout'],
-            activation=config.get('activation', 'relu')
+        
+        # Phase 3: Lake-specific Modulation
+        self.modulation_gamma = nn.Linear(32, lstm_output_dim)  # Scale
+        self.modulation_beta = nn.Linear(32, lstm_output_dim)   # Shift
+        
+        # Phase 4: Adaptive Fusion
+        self.fusion_layer = nn.Sequential(
+            nn.Linear(lstm_output_dim + 32, config['fusion_dim']),  # weather + lake_type
+            nn.LayerNorm(config['fusion_dim']),
+            nn.ReLU(),
+            nn.Dropout(config['dropout']),
+            nn.Linear(config['fusion_dim'], config['fusion_dim']),
+            nn.ReLU()
         )
         
-        # Create depth decoder
+        # Phase 5: Depth Prediction
         self.depth_decoder = DepthDecoder(
             input_dim=config['fusion_dim'],
             n_depths=self.n_depths,
@@ -212,11 +224,35 @@ class LakeTemperatureModel(nn.Module):
             activation=config.get('activation', 'relu')
         )
         
-        # Initialize weights
         self._initialize_weights()
+    
+    def forward(self, batch: Dict) -> torch.Tensor:
+
+        # Identify lake type
+        lake_features = torch.cat([
+            batch['static_features'],
+            batch['embedding']
+        ], dim=-1)
+        lake_type = self.lake_identifier(lake_features)  # [batch, 32]
         
+        # Process weather data
+        weather_features = self.lstm_encoder(batch['met_features'])  # [batch, lstm_dim]
+        
+        # Apply lake-specific modulation (FiLM)
+        gamma = 1 + torch.tanh(self.modulation_gamma(lake_type)) * 0.5  # Scale between 0.5 and 1.5
+        beta = self.modulation_beta(lake_type)
+        modulated_weather = gamma * weather_features + beta
+        
+        # Fuse modulated weather with lake type
+        combined = torch.cat([modulated_weather, lake_type], dim=-1)
+        fused_features = self.fusion_layer(combined)
+        
+        # Predict temperature profile
+        predictions = self.depth_decoder(fused_features)
+
+        return predictions
+    
     def _initialize_weights(self):
-        """Initialize model weights"""
         for module in self.modules():
             if isinstance(module, nn.Linear):
                 nn.init.xavier_uniform_(module.weight)
@@ -228,32 +264,6 @@ class LakeTemperatureModel(nn.Module):
                         nn.init.xavier_uniform_(param)
                     elif 'bias' in name:
                         nn.init.zeros_(param)
-    
-    def forward(self, batch: Dict) -> torch.Tensor:
-        """
-        Args:
-            batch: Dictionary containing:
-                - met_features: [batch_size, 30, 7]
-                - static_features: [batch_size, 13]
-                - embedding: [batch_size, 64]
-        Returns:
-            predictions: [batch_size, 57]
-        """
-        # Encode meteorological sequence
-        lstm_features = self.lstm_encoder(batch['met_features'])
-        
-        # Fuse all features
-        fused_features = self.feature_fusion(
-            lstm_features,
-            batch['static_features'],
-            batch['embedding']
-        )
-        
-        # Decode to temperature profiles
-        predictions = self.depth_decoder(fused_features)
-        
-        return predictions
-
 
 class MaskedMSELoss(nn.Module):
     """MSE loss that handles missing values using mask"""

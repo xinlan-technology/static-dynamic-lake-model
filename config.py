@@ -66,15 +66,15 @@ class HyperparameterSearch:
     def get_search_space():
         """Define the search space for each hyperparameter"""
         return {
-            'lstm_hidden_dim': ('categorical', [64, 128, 256]),
-            'lstm_num_layers': ('int', 1, 3),
-            'fusion_dim': ('categorical', [128, 256, 512]),
-            'decoder_hidden_dim': ('categorical', [64, 128, 256]),
-            'dropout': ('float', 0.1, 0.3),  # Narrower range for stability
-            'weight_decay': ('loguniform', 1e-6, 1e-3),
-            'batch_size': ('categorical', [32, 64, 128, 256]),
-            'learning_rate': ('loguniform', 5e-5, 5e-3),
-            'grad_clip_norm': ('float', 0.5, 2.0),
+            'lstm_hidden_dim': ('categorical', [32, 64, 128]), 
+            'lstm_num_layers': ('int', 1, 2), 
+            'fusion_dim': ('categorical', [128, 256]), 
+            'decoder_hidden_dim': ('categorical', [64, 128]), 
+            'dropout': ('float', 0.3, 0.5), 
+            'weight_decay': ('loguniform', 1e-4, 1e-2), 
+            'batch_size': ('categorical', [32, 64, 128]), 
+            'learning_rate': ('loguniform', 1e-4, 1e-3), 
+            'grad_clip_norm': ('float', 0.5, 1.5),
         }
     
     @staticmethod
