@@ -1,6 +1,6 @@
 """
 Neural network model for Minnesota lake temperature prediction
-Handles 30-day meteorological data, static features, and satellite embeddings
+Handles 90-day meteorological data, static features, and satellite embeddings
 Predicts temperature profiles for 57 depth layers
 """
 
@@ -35,7 +35,7 @@ class LSTMEncoder(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
-            x: [batch_size, seq_len=30, input_dim=7]
+            x: [batch_size, seq_len=90, input_dim=7]
         Returns:
             encoded: [batch_size, output_dim]
         """
@@ -312,7 +312,7 @@ if __name__ == "__main__":
     # Create dummy batch
     batch_size = 4
     dummy_batch = {
-        'met_features': torch.randn(batch_size, 30, 7),
+        'met_features': torch.randn(batch_size, 90, 7),
         'static_features': torch.randn(batch_size, 13),
         'embedding': torch.randn(batch_size, 64),
         'target_temps': torch.randn(batch_size, 57),

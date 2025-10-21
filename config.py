@@ -1,6 +1,6 @@
 """
 Configuration management for Minnesota lake temperature prediction
-Using 30-day lookback period for meteorological data
+Using 90-day lookback period for meteorological data
 """
 
 from pathlib import Path
@@ -27,14 +27,14 @@ class FixedConfig:
     hydrolakes_path: Path = Path('/content/drive/MyDrive/Lake_HydroLAKES_Matched/lakes_matched_hydrolakes.csv')
     
     # Time configuration
-    lookback_days: int = 30  # Using 30 days of historical weather
+    lookback_days: int = 90  # Using 90 days of historical weather
     
     # Data range
-    data_range: tuple = ('2016-12-01', '2020-12-31')  # 1 month buffer for lookback period
+    data_range: tuple = ('2016-10-01', '2020-12-31')  # 3 month buffer for lookback period
     analysis_range: tuple = ('2017-01-01', '2020-12-31')  # Prediction range
 
-    # Summer months for filtering
-    summer_months: tuple = (6, 7, 8)  # June, July, August
+    # Ice-free months for filtering
+    ice_free_months: tuple = (5, 6, 7, 8, 9, 10)  # May through October
 
 @dataclass
 class HyperParameters:

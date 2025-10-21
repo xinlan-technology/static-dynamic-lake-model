@@ -83,7 +83,7 @@ class LakeTemperatureDataset(Dataset):
         sample = self.samples[idx]
         
         # Extract features
-        met_features = sample['met_features'].astype(np.float32)  # [30, 7]
+        met_features = sample['met_features'].astype(np.float32)  # [90, 7]
         static_features = sample['static_features'].astype(np.float32)  # [13]
         embedding = sample['embedding'].astype(np.float32)  # [64]
         
@@ -159,7 +159,7 @@ class DatasetBuilder:
             # Get lake's minimum valid depth
             min_valid_depth = lake_min_depths.get(site_id, float('inf'))
             
-            # Get meteorological features (30 days)
+            # Get meteorological features
             met_features = self.preprocessor.get_features_for_date(site_id, date)
             if met_features is None:
                 continue
@@ -200,7 +200,7 @@ class DatasetBuilder:
             
             # Create sample
             samples.append({
-                'met_features': met_features,  # [30, 7]
+                'met_features': met_features,  # [90, 7]
                 'static_features': static_features,  # [13]
                 'embedding': embedding,  # [64]
                 'target_temps': target_temps,  # [57]
@@ -290,7 +290,7 @@ class DatasetBuilder:
                 
                 samples.append({
                     'met_features': met_features,
-                    'static_features': static_features,  # [13] instead of [4]
+                    'static_features': static_features,
                     'embedding': embedding,
                     'target_temps': np.nan_to_num(target_temps, nan=0.0),
                     'temp_mask': temp_mask,

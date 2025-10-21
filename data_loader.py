@@ -77,9 +77,9 @@ class MinnesotaDataLoader:
             
             time_mask = (times >= start_date) & (times <= end_date)
 
-            # Summer filtering - only keep June, July, August
-            summer_mask = times.month.isin(self.config.summer_months)
-            time_mask = time_mask & summer_mask
+            # Ice-free months filtering
+            ice_free_mask = times.month.isin(self.config.ice_free_months)
+            time_mask = time_mask & ice_free_mask
 
             if not time_mask.any():
                 raise ValueError("No data in specified time range")
@@ -191,11 +191,10 @@ class MinnesotaDataLoader:
             (observations_df['date'] <= end_dt)
         ].copy()
 
-        # Summer filtering - only keep June, July, August
-        summer_mask = observations_df['date'].dt.month.isin(self.config.summer_months)
-        observations_df = observations_df[summer_mask]
-        
-        print(f"Summer observations: {len(observations_df)} records")
+        # Ice-free period filtering - only keep May through October
+        ice_free_mask = observations_df['date'].dt.month.isin(self.config.ice_free_months)
+        observations_df = observations_df[ice_free_mask]
+        print(f"Ice-free period observations: {len(observations_df)} records")
         
         # Convert site_id to string
         observations_df['site_id'] = observations_df['site_id'].astype(str)

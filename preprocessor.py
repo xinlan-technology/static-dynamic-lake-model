@@ -1,6 +1,6 @@
 """
 NLDAS meteorological data preprocessor for Minnesota lakes
-Handles 30-day lookback weather data extraction
+Handles 90-day lookback weather data extraction
 """
 
 import numpy as np
@@ -19,7 +19,7 @@ class NLDASProcessor:
         self.config = config.fixed
         self.metadata_df = metadata_df
         self.nldas_base = self.config.nldas_path
-        self.lookback_days = self.config.lookback_days  # 30 days
+        self.lookback_days = self.config.lookback_days  # 90 days
         
         # Cache for loaded NLDAS files
         self.nldas_cache = {}
@@ -128,7 +128,7 @@ class NLDASProcessor:
     def get_features_for_date(self, site_id: str, target_date, 
                              feature_cols: List[str] = None) -> Optional[np.ndarray]:
         """
-        Extract 30-day meteorological features for a specific date
+        Extract 90-day meteorological features for a specific date
         
         Args:
             site_id: Lake site ID
@@ -136,7 +136,7 @@ class NLDASProcessor:
             feature_cols: List of feature columns to extract
         
         Returns:
-            Array of shape [30, n_features] or None if not available
+            Array of shape [90, n_features] or None if not available
         """
         
         site_id = str(site_id)
@@ -152,7 +152,7 @@ class NLDASProcessor:
         if nldas_df is None:
             return None
         
-        # Calculate date range (30 days before target date, inclusive)
+        # Calculate date range (90 days before target date, inclusive)
         target_date = pd.to_datetime(target_date)
         start_date = target_date - timedelta(days=self.lookback_days - 1)
         end_date = target_date
@@ -165,7 +165,7 @@ class NLDASProcessor:
         if len(period_data) < self.lookback_days:
             return None
         
-        # Take exactly 30 days
+        # Take exactly 90 days
         period_data = period_data.tail(self.lookback_days)
         
         # Select feature columns
@@ -230,7 +230,7 @@ class NLDASProcessor:
                     processed_samples.append({
                         'site_id': site_id,
                         'date': date,
-                        'met_features': features  # [30, n_features]
+                        'met_features': features  # [90, n_features]
                     })
                 else:
                     failed_count += 1
@@ -269,4 +269,4 @@ if __name__ == "__main__":
     
     if samples:
         print(f"\nSample output shape: {samples[0]['met_features'].shape}")
-        print(f"Expected shape: [30, n_features]")
+        print(f"Expected shape: [90, n_features]")
