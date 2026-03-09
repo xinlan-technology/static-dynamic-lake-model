@@ -1,18 +1,22 @@
 """
-Configuration management for Minnesota lake temperature prediction
-Using 90-day lookback period for meteorological data
+Configuration management for multi-state lake temperature prediction
+Supporting all 11 states: MN, WI, MI, IL, IN, IA, OH, SD, ND, MO, AR
+Using 30-day lookback period for meteorological data
 """
 
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Dict, Any
+from typing import Dict, Any, List
 
 @dataclass
 class FixedConfig:
     """Fixed parameters that should not be tuned"""
-    # Minnesota specific
-    state: str = 'MN'
-    n_depths: int = 57  # Minnesota has 57 depth layers
+
+    # Multi-state support
+    states: List[str] = None
+    
+    # Variable depth layers per lake (max 47 layers, up to 70m)
+    max_n_depths: int = 47  # Maximum depth layers across all lakes
     
     # Data dimensions
     met_features: int = 7
@@ -26,15 +30,23 @@ class FixedConfig:
     output_path: Path = Path('/content/drive/MyDrive/Lake_Temperature_Models/')
     hydrolakes_path: Path = Path('/content/drive/MyDrive/Lake_HydroLAKES_Matched/lakes_matched_hydrolakes.csv')
     
+    # Filtered observation data path (no interpolation, 70% coverage)
+    interpolated_data_path: Path = Path('/content/drive/MyDrive/Lake_Temperature_ObsDepth_70pct_NoInterp/observations_filtered.csv')
+    
     # Time configuration
-    lookback_days: int = 90  # Using 90 days of historical weather
+    lookback_days: int = 30  # Using 30 days of historical weather
     
     # Data range
-    data_range: tuple = ('2016-10-01', '2020-12-31')  # 3 month buffer for lookback period
-    analysis_range: tuple = ('2017-01-01', '2020-12-31')  # Prediction range
+    data_range: tuple = ('2016-10-01', '2021-12-31')
+    analysis_range: tuple = ('2017-01-01', '2021-12-31')  # Prediction range
 
     # Ice-free months for filtering
     ice_free_months: tuple = (5, 6, 7, 8, 9, 10)  # May through October
+    
+    def __post_init__(self):
+        """Initialize state list"""
+        if self.states is None:
+            self.states = ['MN', 'WI', 'MI', 'IL', 'IN', 'IA', 'OH', 'SD', 'ND', 'MO', 'AR']
 
 @dataclass
 class HyperParameters:
@@ -42,7 +54,7 @@ class HyperParameters:
     # Model architecture
     lstm_hidden_dim: int = 128
     lstm_num_layers: int = 2
-    bidirectional: bool = True
+    bidirectional: bool = False
     fusion_dim: int = 256
     decoder_hidden_dim: int = 128
     
@@ -67,12 +79,11 @@ class HyperparameterSearch:
         """Define the search space for each hyperparameter"""
         return {
             'lstm_hidden_dim': ('categorical', [32, 64, 128]), 
-            'lstm_num_layers': ('int', 1, 2), 
             'fusion_dim': ('categorical', [128, 256]), 
             'decoder_hidden_dim': ('categorical', [64, 128]), 
             'dropout': ('float', 0.3, 0.5), 
             'weight_decay': ('loguniform', 1e-4, 1e-2), 
-            'batch_size': ('categorical', [32, 64, 128]), 
+            'batch_size': ('categorical', [64, 128, 256]), 
             'learning_rate': ('loguniform', 1e-4, 1e-3), 
             'grad_clip_norm': ('float', 0.5, 1.5),
         }
@@ -110,8 +121,8 @@ class TrainingConfig:
     finetune_epochs: int = 400
     
     # Data split
-    train_ratio: float = 0.7
-    val_ratio: float = 0.2
+    train_ratio: float = 0.8
+    val_ratio: float = 0.1
     test_ratio: float = 0.1
 
     # GLM sampling rate
@@ -127,8 +138,13 @@ class TrainingConfig:
 class Config:
     """Main configuration class"""
     
-    def __init__(self, hyperparams: Dict[str, Any] = None):
+    def __init__(self, hyperparams: Dict[str, Any] = None, states: List[str] = None):
         self.fixed = FixedConfig()
+        
+        # Set states if provided
+        if states is not None:
+            self.fixed.states = states
+            
         self.hp = HyperParameters()
         self.training = TrainingConfig()
         
@@ -145,7 +161,7 @@ class Config:
     def get_model_config(self):
         """Get model configuration dictionary"""
         return {
-            'n_depths': self.fixed.n_depths,
+            'n_depths': self.fixed.max_n_depths,
             'met_input_dim': self.fixed.met_features,
             'static_dim': self.fixed.static_features,
             'embedding_dim': self.fixed.embedding_dim,

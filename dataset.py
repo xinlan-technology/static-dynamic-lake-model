@@ -1,5 +1,5 @@
 """
-PyTorch dataset for Minnesota lake temperature prediction
+PyTorch dataset for multi-state lake temperature prediction
 Combines GLM, observations, embeddings, and NLDAS data
 """
 
@@ -37,7 +37,7 @@ class LakeTemperatureDataset(Dataset):
             self.stats = None
     
     def _compute_stats(self) -> Dict:
-        """Compute normalization statistics from training data - Colab compatible"""
+        """Compute normalization statistics from training data"""
         # Collect all features
         met_features = []
         static_features = []
@@ -83,13 +83,13 @@ class LakeTemperatureDataset(Dataset):
         sample = self.samples[idx]
         
         # Extract features
-        met_features = sample['met_features'].astype(np.float32)  # [90, 7]
+        met_features = sample['met_features'].astype(np.float32)  # [30, 7]
         static_features = sample['static_features'].astype(np.float32)  # [13]
         embedding = sample['embedding'].astype(np.float32)  # [64]
         
         # Target temperatures and mask
-        target_temps = sample['target_temps'].astype(np.float32)  # [57]
-        temp_mask = sample['temp_mask'].astype(np.bool_)  # [57]
+        target_temps = sample['target_temps'].astype(np.float32) 
+        temp_mask = sample['temp_mask'].astype(np.bool_) 
         
         # Normalize if required
         if self.normalize and self.stats:
@@ -105,7 +105,7 @@ class LakeTemperatureDataset(Dataset):
             'target_temps': torch.FloatTensor(target_temps),
             'temp_mask': torch.BoolTensor(temp_mask),
             'site_id': sample['site_id'],
-            'date': sample['date']
+            'date': str(sample['date'])
         }
 
 
@@ -116,7 +116,8 @@ class DatasetBuilder:
         self.config = config
         self.data = data_dict
         self.preprocessor = preprocessor
-        self.n_depths = config.fixed.n_depths  # 57 for Minnesota
+        self.max_n_depths = config.fixed.max_n_depths
+        self.depth_grid = data_dict['depth_grid']  # Global depth grid for depth-to-index mapping
         
         # Define HydroLakes features order
         self.hydrolakes_features = [
@@ -140,185 +141,194 @@ class DatasetBuilder:
         return features
     
     def create_observation_samples(self) -> List[Dict]:
-        """Create samples from observation data"""
+        """Create samples from interpolated observation data"""
         samples = []
+        interp_df = self.data['observations']
+
+        # Filter observations to common lakes
+        interp_df = interp_df[interp_df['site_id'].isin(self.data['common_lakes'])]
         
-        # Get lake min depths
-        lake_min_depths = self.data.get('lake_min_depths', {})
+        # Get unique lake-date combinations
+        unique_samples = interp_df.groupby(['site_id', 'date']).first().reset_index()
         
-        # Group observations by site and date
-        obs_grouped = self.data['observations'].groupby(['site_id', 'date'])
+        print(f"Creating observation samples from {len(unique_samples)} lake-date combinations...")
         
-        for (site_id, date), group in obs_grouped:
-            site_id = str(site_id)
+        for idx, row in unique_samples.iterrows():
+            site_id = str(row['site_id'])
+            date = pd.to_datetime(row['date'])
             
-            # Check if site is in common lakes
+            # Skip if not in common lakes
             if site_id not in self.data['common_lakes']:
                 continue
+                
+            # Get temperature profile for this lake-date
+            profile_data = interp_df[
+                (interp_df['site_id'] == site_id) & 
+                (interp_df['date'] == date)
+            ].sort_values('depth')
             
-            # Get lake's minimum valid depth
-            min_valid_depth = lake_min_depths.get(site_id, float('inf'))
+            # Extract temperatures and depths
+            temps = profile_data['temp'].values
+            depths = profile_data['depth'].values
+            
+            # Initialize padded arrays
+            padded_temps = np.zeros(self.max_n_depths, dtype=np.float32)
+            temp_mask = np.zeros(self.max_n_depths, dtype=bool)
+            
+            # Map each observation depth to nearest grid index
+            for temp_val, depth_val in zip(temps, depths):
+                # Find nearest depth index in global grid
+                depth_idx = np.argmin(np.abs(self.depth_grid - depth_val))
+                
+                # Only use if within max_n_depths and value is valid
+                if depth_idx < self.max_n_depths and not np.isnan(temp_val):
+                    padded_temps[depth_idx] = temp_val
+                    temp_mask[depth_idx] = True
             
             # Get meteorological features
-            met_features = self.preprocessor.get_features_for_date(site_id, date)
+            met_features = self.preprocessor.get_features_for_date(
+                site_id, date,
+                feature_cols=None
+            )
+            
             if met_features is None:
                 continue
-            
-            # Get static features from HydroLakes
+                
+            # Get static features
             metadata_row = self.data['metadata'][
                 self.data['metadata']['site_id'] == site_id
             ].iloc[0]
             
-            # Extract 13 HydroLakes features
-            static_features = metadata_row[self.hydrolakes_features].values.astype(np.float32)
+            static_features = metadata_row[[
+                'Lake_type', 'Lake_area', 'Shore_len', 'Shore_dev',
+                'Vol_total', 'Depth_avg', 'Dis_avg', 'Res_time',
+                'Elevation', 'Slope_100', 'Wshd_area', 'Pour_long', 'Pour_lat'
+            ]].values.astype(np.float32)
+
+            # Preprocess static features
             static_features = self._preprocess_static_features(static_features)
             
-            # Get embedding for the year
-            year = pd.to_datetime(date).year
+            # Get embedding
+            year = date.year
             if year not in self.data['embeddings']:
                 continue
             if site_id not in self.data['embeddings'][year]:
                 continue
             embedding = self.data['embeddings'][year][site_id]
             
-            # Map observations to 57 depth layers
-            target_temps, temp_mask = self._map_to_depths(
-                group['depth'].values,
-                group['temp'].values,
-                self.data['glm_data']['depths']
-            )
-            
-            # Apply minimum valid depth constraint
-            depths = self.data['glm_data']['depths']
-            for i, depth in enumerate(depths):
-                if depth > min_valid_depth:
-                    temp_mask[i] = False
-            
-            # Skip if too few valid depths
-            if temp_mask.sum() < 3:
-                continue
-            
             # Create sample
-            samples.append({
-                'met_features': met_features,  # [90, 7]
+            sample = {
+                'site_id': site_id,
+                'date': date,
+                'met_features': met_features,  # [30, 7]
                 'static_features': static_features,  # [13]
                 'embedding': embedding,  # [64]
-                'target_temps': target_temps,  # [57]
-                'temp_mask': temp_mask,  # [57]
-                'site_id': site_id,
-                'date': str(date)
-            })
+                'target_temps': padded_temps,  # [max_n_depths] with padding
+                'temp_mask': temp_mask,  # [max_n_depths] True for valid depths
+                'n_valid_depths': int(temp_mask.sum())  # Actual number of depths
+            }
+            
+            samples.append(sample)
+            
+            if (idx + 1) % 100 == 0:
+                print(f"  Processed {idx + 1}/{len(unique_samples)} samples...")
         
+        print(f"Created {len(samples)} observation samples")
         return samples
     
-    def create_glm_samples(self, sampling_rate: float = None) -> List[Dict]:
-        """Create samples from GLM predictions for pretraining with sampling"""
+    def create_glm_samples(self) -> List[Dict]:
+        """Create samples from GLM data with sampling and padding"""
         samples = []
+        sampling_rate = self.config.training.glm_sampling_rate
         
-        if sampling_rate is None:
-            sampling_rate = self.config.training.glm_sampling_rate
+        print(f"Creating GLM samples with {sampling_rate*100:.0f}% sampling...")
         
-        glm_data = self.data['glm_data']
-        n_times = len(glm_data['times'])
-        lake_min_depths = self.data.get('lake_min_depths', {})
-        
-        # Uniform temporal sampling
-        step = max(1, int(1 / sampling_rate))
-        time_indices = list(range(0, n_times, step))
-        
-        print(f"GLM Sampling: keeping {len(time_indices)}/{n_times} time points ({len(time_indices)/n_times*100:.1f}%)")
-        
-        for site_idx, site_id in enumerate(glm_data['site_ids']):
-            site_id = str(site_id)
-            
-            if site_id not in self.data['common_lakes']:
-                continue
-            
-            # Get lake's minimum valid depth
-            min_valid_depth = lake_min_depths.get(site_id, float('inf'))
-            
-            # Get static features once for this lake
-            metadata_row = self.data['metadata'][
-                self.data['metadata']['site_id'] == site_id
-            ]
-            if metadata_row.empty:
-                continue
-            
-            # Extract 13 HydroLakes features
-            static_features = metadata_row.iloc[0][self.hydrolakes_features].values.astype(np.float32)
-            static_features = self._preprocess_static_features(static_features)
-            
-            # Process only sampled time points
-            for time_idx in time_indices:
-                if time_idx >= n_times:
+        # Process each state
+        for state, glm_data in self.data['glm_data'].items():
+            for site_idx, site_id in enumerate(glm_data['site_ids']):
+                site_id = str(site_id)
+                
+                if site_id not in self.data['common_lakes']:
+                    continue
+                
+                # Get lake's maximum depth from observations
+                if site_id not in self.data['lake_depth_info']:
                     continue
                     
-                date = glm_data['times'][time_idx]
+                lake_max_depth = self.data['lake_depth_info'][site_id]['max_depth']
                 
-                # Check if in analysis range
-                if not (pd.to_datetime(self.config.fixed.analysis_range[0]) <= 
-                    pd.to_datetime(date) <= 
-                    pd.to_datetime(self.config.fixed.analysis_range[1])):
-                    continue
+                # Find valid GLM layers (up to lake's max depth)
+                glm_depths = glm_data['depths']
+                valid_depth_mask = glm_depths <= lake_max_depth
+                n_valid = valid_depth_mask.sum()
                 
-                # Get meteorological features
-                met_features = self.preprocessor.get_features_for_date(site_id, date)
-                if met_features is None:
-                    continue
+                # Sample time points
+                n_times = len(glm_data['times'])
+                n_samples = max(1, int(n_times * sampling_rate))
+                sample_indices = np.random.choice(n_times, n_samples, replace=False)
                 
-                # Get embedding for the year
-                year = pd.to_datetime(date).year
-                if year not in self.data['embeddings'] or site_id not in self.data['embeddings'][year]:
-                    continue
-                embedding = self.data['embeddings'][year][site_id]
-                
-                # Get GLM temperatures
-                target_temps = glm_data['temp'][:, site_idx, time_idx]
-                
-                # Create mask based on NaN values AND min valid depth
-                depths = glm_data['depths']
-                temp_mask = ~np.isnan(target_temps)
-                
-                # Mask depths beyond lake's minimum valid depth
-                for i, depth in enumerate(depths):
-                    if depth > min_valid_depth:
-                        temp_mask[i] = False
-                
-                # Skip if too few valid depths
-                if temp_mask.sum() < 3:
-                    continue
-                
-                samples.append({
-                    'met_features': met_features,
-                    'static_features': static_features,
-                    'embedding': embedding,
-                    'target_temps': np.nan_to_num(target_temps, nan=0.0),
-                    'temp_mask': temp_mask,
-                    'site_id': site_id,
-                    'date': str(date)
-                })
+                for time_idx in sample_indices:
+                    date = pd.to_datetime(glm_data['times'][time_idx])
+                    
+                    # Get GLM temperature profile (only valid depths)
+                    glm_temps_raw = glm_data['temp'][valid_depth_mask, site_idx, time_idx]
+                    
+                    # Create mask based on original values
+                    temp_mask = np.zeros(self.max_n_depths, dtype=bool)
+                    temp_mask[:n_valid] = ~np.isnan(glm_temps_raw) 
+
+                    # Padding to max_n_depths (47)
+                    padded_temps = np.full(self.max_n_depths, np.nan, dtype=np.float32)
+                    padded_temps[:n_valid] = glm_temps_raw
+                    padded_temps = np.nan_to_num(padded_temps, nan=0.0)
+                    
+                    # Get meteorological features
+                    met_features = self.preprocessor.get_features_for_date(
+                        site_id, date,
+                        feature_cols=None
+                    )
+                    
+                    if met_features is None:
+                        continue
+                    
+                    # Get static features
+                    metadata_row = self.data['metadata'][
+                        self.data['metadata']['site_id'] == site_id
+                    ].iloc[0]
+                    
+                    static_features = metadata_row[[
+                        'Lake_type', 'Lake_area', 'Shore_len', 'Shore_dev',
+                        'Vol_total', 'Depth_avg', 'Dis_avg', 'Res_time',
+                        'Elevation', 'Slope_100', 'Wshd_area', 'Pour_long', 'Pour_lat'
+                    ]].values.astype(np.float32)
+
+                    # Preprocess static features
+                    static_features = self._preprocess_static_features(static_features)
+                    
+                    # Get embedding
+                    year = date.year
+                    if year not in self.data['embeddings']:
+                        continue
+                    if site_id not in self.data['embeddings'][year]:
+                        continue
+                    embedding = self.data['embeddings'][year][site_id]
+                    
+                    sample = {
+                        'site_id': site_id,
+                        'date': date,
+                        'met_features': met_features,
+                        'static_features': static_features,
+                        'embedding': embedding,
+                        'target_temps': padded_temps,
+                        'temp_mask': temp_mask,
+                        'n_valid_depths': n_valid,
+                        'state': state
+                    }
+                    
+                    samples.append(sample)
         
+        print(f"Created {len(samples)} GLM samples (after {sampling_rate*100:.0f}% sampling)")
         return samples
-        
-    def _map_to_depths(self, obs_depths, obs_temps, target_depths, 
-                      tolerance: float = 0.5) -> Tuple[np.ndarray, np.ndarray]:
-        """Map observations to target depth layers"""
-        n_depths = len(target_depths)
-        mapped_temps = np.full(n_depths, np.nan, dtype=np.float32)
-        mask = np.zeros(n_depths, dtype=bool)
-        
-        for i, target_depth in enumerate(target_depths):
-            # Find closest observation
-            distances = np.abs(obs_depths - target_depth)
-            if distances.min() <= tolerance:
-                closest_idx = distances.argmin()
-                mapped_temps[i] = obs_temps[closest_idx]
-                mask[i] = True
-        
-        # Replace NaN with 0 for missing values
-        mapped_temps = np.nan_to_num(mapped_temps, nan=0.0)
-        
-        return mapped_temps, mask
     
     def split_samples(self, samples: List[Dict], seed: int = 42,
                  split_type: str = 'three_way') -> Dict:
@@ -373,7 +383,7 @@ class DatasetBuilder:
             print(f"  Train: {len(train_lakes)} lakes ({len(train_lakes)/n_lakes*100:.1f}%), {len(train_samples)} samples")
             print(f"  Val: {len(val_lakes)} lakes ({len(val_lakes)/n_lakes*100:.1f}%), {len(val_samples)} samples")
         else:
-            print(f"Dataset split (70/20/10 for fine-tuning):")
+            print(f"Dataset split (80/10/10 for fine-tuning):")
             print(f"  Train: {len(train_lakes)} lakes ({len(train_lakes)/n_lakes*100:.1f}%), {len(train_samples)} samples")
             print(f"  Val: {len(val_lakes)} lakes ({len(val_lakes)/n_lakes*100:.1f}%), {len(val_samples)} samples")
             print(f"  Test: {len(test_lakes)} lakes ({len(test_lakes)/n_lakes*100:.1f}%), {len(test_samples)} samples")
@@ -423,44 +433,3 @@ def create_dataloaders(config, samples_dict: Dict, batch_size: int = 32) -> Dict
         )
     
     return dataloaders
-
-
-# Test the dataset
-if __name__ == "__main__":
-    from config import Config
-    from data_loader import MinnesotaDataLoader
-    from preprocessor import NLDASProcessor
-    
-    config = Config()
-    loader = MinnesotaDataLoader(config)
-    data = loader.load_all_data()
-    
-    preprocessor = NLDASProcessor(config, data['metadata'])
-    preprocessor.build_site_mapping(data['common_lakes'])
-    
-    builder = DatasetBuilder(config, data, preprocessor)
-    
-    # Test observation samples
-    print("\n1. Testing observation samples...")
-    obs_samples = builder.create_observation_samples()
-    print(f"Created {len(obs_samples)} observation samples")
-    
-    # Test GLM samples
-    print("\n2. Testing GLM samples...")
-    glm_samples = builder.create_glm_samples()
-    print(f"Created {len(glm_samples)} GLM samples")
-    
-    # Test splitting
-    if obs_samples:
-        print("\n3. Testing data splitting...")
-        splits = builder.split_samples(obs_samples)
-        for split_name, split_samples in splits.items():
-            print(f"  {split_name}: {len(split_samples)} samples")
-    
-    # Test dataloader creation
-    if obs_samples:
-        print("\n4. Testing dataloader creation...")
-        dataloaders = create_dataloaders(config, splits)
-        for name, loader in dataloaders.items():
-            if name != 'stats':
-                print(f"  {name} loader: {len(loader)} batches")

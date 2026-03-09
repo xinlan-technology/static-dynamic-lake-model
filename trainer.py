@@ -1,5 +1,5 @@
 """
-Training logic for Minnesota lake temperature model
+Training logic for lake temperature model
 Handles two-stage training: GLM pretraining and observation fine-tuning
 """
 
@@ -8,6 +8,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
 import numpy as np
+import pandas as pd
 from typing import Dict, Tuple
 import matplotlib.pyplot as plt
 
@@ -91,8 +92,8 @@ class Trainer:
         
         return avg_loss, rmse
     
-    def pretrain(self, train_loader, val_loader, epochs=None, lr=None):
-        """Stage 1: Pretrain on GLM data - No early stopping"""
+    def pretrain(self, train_loader, val_loader, epochs=None, lr=None, save_history=False, patience=30):
+        """Stage 1: Pretrain on GLM data"""
         print("\n" + "="*50)
         print("Stage 1: GLM Pretraining")
         print("="*50)
@@ -110,10 +111,16 @@ class Trainer:
         scheduler = optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=epochs, eta_min=1e-7
         )
+
+        # Start index for saving history
+        start_idx = len(self.history['train_loss'])
         
         best_val_loss = float('inf')
         best_model_state = None
         best_epoch = 0
+
+        # Early stopping counter
+        patience_counter = 0
         
         for epoch in range(1, epochs + 1):
             # Train
@@ -136,6 +143,14 @@ class Trainer:
                 best_val_loss = val_loss
                 best_model_state = self.model.state_dict().copy()
                 best_epoch = epoch
+                patience_counter = 0
+            else:
+                patience_counter += 1
+            
+            # Early stopping check
+            if patience_counter >= patience:
+                print(f"\nEarly stopping at epoch {epoch}")
+                break
             
             # Logging
             if epoch % 10 == 0 or epoch == epochs:
@@ -150,17 +165,31 @@ class Trainer:
         if best_model_state:
             self.model.load_state_dict(best_model_state)
             print(f"Pretraining complete. Best val loss: {best_val_loss:.4f} at epoch {best_epoch}")
+        
+        # Save pretraining history
+        if save_history:
+            actual_epochs = len(self.history['train_loss']) - start_idx 
+            pretrain_df = pd.DataFrame({
+            'epoch': range(1, actual_epochs + 1),
+            'train_loss': self.history['train_loss'][start_idx:], 
+            'val_loss': self.history['val_loss'][start_idx:],     
+            'val_rmse': self.history['val_rmse'][start_idx:]       
+        })
+            
+            output_path = self.config.fixed.output_path / 'pretrain_history.csv'
+            pretrain_df.to_csv(output_path, index=False)
+            print(f"Pretraining history saved to {output_path}")
             
         return best_val_loss
     
-    def finetune(self, train_loader, val_loader, epochs=None, lr=None):
-        """Stage 2: Fine-tune on observation data - No early stopping"""
+    def finetune(self, train_loader, val_loader, epochs=None, lr=None, save_history=False, patience=50):
+        """Stage 2: Fine-tune on observation data"""
         print("\n" + "="*50)
         print("Stage 2: Observation Fine-tuning")
         print("="*50)
         
         epochs = epochs or self.config.training.finetune_epochs
-        lr = lr or (self.config.hp.learning_rate * 0.1)  # Lower LR for fine-tuning
+        lr = lr or (self.config.hp.learning_rate * 0.3)
         
         # Setup
         from model import MaskedMSELoss
@@ -175,14 +204,23 @@ class Trainer:
         optimizer = optim.AdamW(self.model.parameters(), lr=lr,
                                weight_decay=self.config.hp.weight_decay)
         
-        # Use cosine annealing scheduler
-        scheduler = optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=epochs, eta_min=1e-8
+        scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer,
+            mode='min',
+            factor=0.5,
+            patience=30,
+            min_lr=1e-7
         )
+        
+        # Start index for saving history
+        start_idx = len(self.history['train_loss'])
         
         best_val_loss = initial_val_loss
         best_model_state = self.model.state_dict().copy()
         best_epoch = 0
+
+        # Early stopping counter
+        patience_counter = 0
         
         for epoch in range(1, epochs + 1):
 
@@ -199,13 +237,21 @@ class Trainer:
             self.history['val_rmse'].append(val_rmse)
             
             # Learning rate scheduling
-            scheduler.step()
+            scheduler.step(val_loss)
             
             # Save best model
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
                 best_model_state = self.model.state_dict().copy()
                 best_epoch = epoch
+                patience_counter = 0
+            else:
+                patience_counter += 1
+            
+            # Early stopping check
+            if patience_counter >= patience:
+                print(f"\nEarly stopping at epoch {epoch}")
+                break
             
             # Logging
             if epoch % 10 == 0 or epoch == epochs:
@@ -220,6 +266,20 @@ class Trainer:
         if best_model_state:
             self.model.load_state_dict(best_model_state)
             print(f"Fine-tuning complete. Best val loss: {best_val_loss:.4f} at epoch {best_epoch}")
+        
+        # Save finetuning history
+        if save_history:
+            actual_epochs = len(self.history['train_loss']) - start_idx
+            finetune_df = pd.DataFrame({
+                'epoch': range(1, actual_epochs + 1),
+                'train_loss': self.history['train_loss'][start_idx:],
+                'val_loss': self.history['val_loss'][start_idx:],
+                'val_rmse': self.history['val_rmse'][start_idx:]
+            })
+            
+            output_path = self.config.fixed.output_path / 'finetune_history.csv'
+            finetune_df.to_csv(output_path, index=False)
+            print(f"Fine-tuning history saved to {output_path}")
             
         return best_val_loss
     
@@ -234,26 +294,3 @@ class Trainer:
         print(f"  Test RMSE: {test_rmse:.4f}°C")
         
         return {'loss': test_loss, 'rmse': test_rmse}
-    
-    def plot_history(self):
-        """Plot training history"""
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4))
-        
-        # Loss plot
-        ax1.plot(self.history['train_loss'], label='Train')
-        ax1.plot(self.history['val_loss'], label='Validation')
-        ax1.set_xlabel('Epoch')
-        ax1.set_ylabel('Loss')
-        ax1.set_title('Training and Validation Loss')
-        ax1.legend()
-        ax1.grid(True)
-        
-        # RMSE plot
-        ax2.plot(self.history['val_rmse'])
-        ax2.set_xlabel('Epoch')
-        ax2.set_ylabel('RMSE (°C)')
-        ax2.set_title('Validation RMSE')
-        ax2.grid(True)
-        
-        plt.tight_layout()
-        plt.show()

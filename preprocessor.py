@@ -1,6 +1,6 @@
 """
-NLDAS meteorological data preprocessor for Minnesota lakes
-Handles 90-day lookback weather data extraction
+NLDAS meteorological data preprocessor for multi-state lakes
+Handles weather data extraction
 """
 
 import numpy as np
@@ -13,13 +13,13 @@ import pickle
 
 
 class NLDASProcessor:
-    """Process NLDAS meteorological data for Minnesota lakes"""
+    """Process NLDAS meteorological data for multi-state lakes"""
     
     def __init__(self, config, metadata_df):
         self.config = config.fixed
         self.metadata_df = metadata_df
         self.nldas_base = self.config.nldas_path
-        self.lookback_days = self.config.lookback_days  # 90 days
+        self.lookback_days = self.config.lookback_days 
         
         # Cache for loaded NLDAS files
         self.nldas_cache = {}
@@ -128,7 +128,7 @@ class NLDASProcessor:
     def get_features_for_date(self, site_id: str, target_date, 
                              feature_cols: List[str] = None) -> Optional[np.ndarray]:
         """
-        Extract 90-day meteorological features for a specific date
+        Extract meteorological features for a specific date
         
         Args:
             site_id: Lake site ID
@@ -136,7 +136,7 @@ class NLDASProcessor:
             feature_cols: List of feature columns to extract
         
         Returns:
-            Array of shape [90, n_features] or None if not available
+            Array of shape [30, n_features] or None if not available
         """
         
         site_id = str(site_id)
@@ -152,7 +152,7 @@ class NLDASProcessor:
         if nldas_df is None:
             return None
         
-        # Calculate date range (90 days before target date, inclusive)
+        # Calculate date range
         target_date = pd.to_datetime(target_date)
         start_date = target_date - timedelta(days=self.lookback_days - 1)
         end_date = target_date
@@ -165,7 +165,7 @@ class NLDASProcessor:
         if len(period_data) < self.lookback_days:
             return None
         
-        # Take exactly 90 days
+        # Take exactly 30 days
         period_data = period_data.tail(self.lookback_days)
         
         # Select feature columns
@@ -173,6 +173,12 @@ class NLDASProcessor:
             # Use all numeric columns except date
             feature_cols = [col for col in period_data.columns 
                           if col != 'date' and pd.api.types.is_numeric_dtype(period_data[col])]
+
+            # Print columns once
+            if not hasattr(self, '_columns_printed'):
+                print(f"\nNLDAS feature columns detected: {len(feature_cols)} columns")
+                print(f"Columns: {feature_cols}")
+                self._columns_printed = True
         
         # Extract features
         features = period_data[feature_cols].values
@@ -230,7 +236,7 @@ class NLDASProcessor:
                     processed_samples.append({
                         'site_id': site_id,
                         'date': date,
-                        'met_features': features  # [90, n_features]
+                        'met_features': features
                     })
                 else:
                     failed_count += 1
@@ -243,30 +249,3 @@ class NLDASProcessor:
             print(f"Failed to process {failed_count} samples")
         
         return processed_samples
-
-
-# Test the preprocessor
-if __name__ == "__main__":
-    from config import Config
-    from data_loader import MinnesotaDataLoader
-    
-    # Load configuration and data
-    config = Config()
-    loader = MinnesotaDataLoader(config)
-    data = loader.load_all_data()
-    
-    # Initialize preprocessor
-    preprocessor = NLDASProcessor(config, data['metadata'])
-    
-    # Test with a few lakes
-    test_lakes = data['common_lakes'][:5]
-    test_dates = pd.date_range('2017-01-15', '2017-01-20', freq='D')
-    
-    print(f"\nTesting NLDAS preprocessing for {len(test_lakes)} lakes")
-    
-    # Process batch
-    samples = preprocessor.process_batch(test_lakes, test_dates)
-    
-    if samples:
-        print(f"\nSample output shape: {samples[0]['met_features'].shape}")
-        print(f"Expected shape: [90, n_features]")

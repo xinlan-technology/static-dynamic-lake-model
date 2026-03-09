@@ -1,5 +1,5 @@
 """
-Data loader for Minnesota lake temperature prediction
+Data loader for multi-state lake temperature prediction
 Handles GLM predictions, observations, embeddings, and metadata
 """
 
@@ -12,13 +12,13 @@ import warnings
 warnings.filterwarnings('ignore')
 
 
-class MinnesotaDataLoader:
-    """Load and process Minnesota lake data"""
+class MultiStateDataLoader:
+    """Load and process multi-state lake data"""
     
     def __init__(self, config):
         self.config = config.fixed  # Access fixed configuration
-        self.state = 'MN'
-        self.n_depths = 57  # Minnesota specific
+        self.states = config.fixed.states  # List of states
+        self.max_n_depths = config.fixed.max_n_depths  # Maximum possible depth layers
         
     def load_static_features(self) -> pd.DataFrame:
         """Load lake metadata with HydroLakes features"""
@@ -59,97 +59,105 @@ class MinnesotaDataLoader:
         
         return merged_df
     
-    def load_glm_predictions(self) -> Tuple[Dict, Dict]:
+    def load_glm_predictions(self) -> Dict:
         """
-        Load GLM predictions for Minnesota
-        Returns: (glm_data_dict, lake_min_depths_dict)
+        Load GLM predictions for all states
+        Returns: Dictionary of GLM data organized by state
         """
-        file_path = self.config.base_path / f'lake_temp_preds_GLM_NLDAS_{self.state}.nc'
+        all_glm_data = {}
+        self.global_depth_grid = None  # Store the longest depth grid across all states
         
-        if not file_path.exists():
-            raise FileNotFoundError(f"GLM file not found: {file_path}")
-        
-        with xr.open_dataset(file_path) as ds:
-            # Time filtering
-            times = pd.to_datetime(ds.time.values)
-            start_date = pd.to_datetime(self.config.data_range[0])
-            end_date = pd.to_datetime(self.config.data_range[1])
+        for state in self.states:
+            file_path = self.config.base_path / f'lake_temp_preds_GLM_NLDAS_{state}.nc'
             
-            time_mask = (times >= start_date) & (times <= end_date)
+            if not file_path.exists():
+                print(f"Warning: GLM file not found for {state}, skipping...")
+                continue
+            
+            with xr.open_dataset(file_path) as ds:
 
-            # Ice-free months filtering
-            ice_free_mask = times.month.isin(self.config.ice_free_months)
-            time_mask = time_mask & ice_free_mask
-
-            if not time_mask.any():
-                raise ValueError("No data in specified time range")
-            
-            ds_subset = ds.isel(time=time_mask)
-            
-            # Process site IDs
-            site_ids = [sid.decode('utf-8') if isinstance(sid, bytes) else str(sid)
-                       for sid in ds_subset.site_id.values]
-            
-            # Extract temperature data (57 layers for Minnesota)
-            temp_values = ds_subset['temp'].values[:self.n_depths, :, :]
-            depths = ds_subset.depth.values[:self.n_depths]
-            
-            # Validate depth layers
-            assert len(depths) == self.n_depths, \
-                f"Expected {self.n_depths} depths, got {len(depths)}"
-            
-            # Clean temperature values
-            valid_mask = (temp_values >= -10) & (temp_values <= 50)
-            temp_values = np.where(valid_mask, temp_values, np.nan)
-            
-            glm_data = {
-                'temp': temp_values,  # [57, n_sites, n_times]
-                'depths': depths,      # [57]
-                'times': times[time_mask],
-                'site_ids': site_ids
-            }
-            
-            # Calculate minimum valid depth for each lake
-            lake_min_depths = self._calculate_lake_min_depths(glm_data)
-            
-            return glm_data, lake_min_depths
-    
-    def _calculate_lake_min_depths(self, glm_data: Dict) -> Dict:
-        """Calculate minimum valid depth for each lake"""
-        lake_min_depths = {}
-        
-        temp_data = glm_data['temp']
-        depths = glm_data['depths']
-        site_ids = glm_data['site_ids']
-        
-        for site_idx, site_id in enumerate(site_ids):
-            site_id = str(site_id)
-            lake_temps = temp_data[:, site_idx, :]
-            
-            # Find maximum valid depth for each day
-            daily_max_depths = []
-            for time_idx in range(lake_temps.shape[1]):
-                profile = lake_temps[:, time_idx]
-                valid_mask = ~np.isnan(profile)
+                # Time filtering
+                times = pd.to_datetime(ds.time.values)
+                start_date = pd.to_datetime(self.config.data_range[0])
+                end_date = pd.to_datetime(self.config.data_range[1])
                 
-                if valid_mask.any():
-                    last_valid_idx = np.where(valid_mask)[0][-1]
-                    max_depth = depths[last_valid_idx]
-                    daily_max_depths.append(max_depth)
-            
-            # Minimum of all daily maximum depths
-            if daily_max_depths:
-                lake_min_depths[site_id] = min(daily_max_depths)
-            else:
-                lake_min_depths[site_id] = 0.0
+                time_mask = (times >= start_date) & (times <= end_date)
+
+                # Ice-free months filtering
+                ice_free_mask = times.month.isin(self.config.ice_free_months)
+                time_mask = time_mask & ice_free_mask
+
+                if not time_mask.any():
+                    print(f"Warning: No data in specified time range for {state}")
+                    continue
+                
+                ds_subset = ds.isel(time=time_mask)
+                
+                # Process site IDs
+                site_ids = [sid.decode('utf-8') if isinstance(sid, bytes) else str(sid)
+                        for sid in ds_subset.site_id.values]
+                
+                n_depths_state = min(ds.dims['depth'], self.max_n_depths)  # Use config max depth layers
+
+                # Extract temperature data
+                temp_values = ds_subset['temp'].values[:n_depths_state, :, :]
+                depths = ds_subset.depth.values[:n_depths_state]
+
+                # Save the longest depth grid (truncated to max_n_depths)
+                full_depths = ds_subset.depth.values
+                if self.global_depth_grid is None or len(full_depths) > len(self.global_depth_grid):
+                    self.global_depth_grid = full_depths[:self.max_n_depths].copy()
+                
+                # Clean temperature values
+                valid_mask = (temp_values >= -10) & (temp_values <= 50)
+                temp_values = np.where(valid_mask, temp_values, np.nan)
+                
+                glm_data = {
+                    'temp': temp_values,  # [n_depths_state, n_sites, n_times]
+                    'depths': depths,      # [n_depths_state]
+                    'times': times[time_mask],
+                    'site_ids': site_ids,
+                    'n_depths': n_depths_state,
+                    'state': state
+                }
+                
+                # Store by state
+                all_glm_data[state] = glm_data
+                
+                print(f"Loaded {state}: {len(site_ids)} lakes, {n_depths_state} depth layers")
         
-        return lake_min_depths
+        if not all_glm_data:
+            raise ValueError("No GLM data loaded for any state")
+        
+        print(f"Total GLM data loaded: {len(all_glm_data)} states")
+        
+        return all_glm_data
+
+    def get_lake_depth_info_from_observations(self, interp_df: pd.DataFrame) -> Dict:
+        """
+        Get depth information for each lake from interpolated observations
+        """
+        lake_depth_info = {}
+        
+        for site_id, group in interp_df.groupby('site_id'):
+            site_id = str(site_id)
+            unique_depths = sorted(group['depth'].unique())
+            
+            lake_depth_info[site_id] = {
+                'n_depths': len(unique_depths),
+                'depths': unique_depths,
+                'max_depth': max(unique_depths),
+                'min_depth': min(unique_depths),
+                'depth_array': np.array(unique_depths)
+            }
+        
+        return lake_depth_info
     
     def load_satellite_embeddings(self) -> Dict:
-        """Load satellite embeddings for 2017-2020"""
+        """Load satellite embeddings for 2017-2021"""
         embeddings_by_year = {}
         
-        for year in range(2017, 2021):
+        for year in range(2017, 2022):
             embedding_file = self.config.embedding_path / f'lake_embeddings_{year}.csv'
             
             if not embedding_file.exists():
@@ -175,42 +183,48 @@ class MinnesotaDataLoader:
         
         return embeddings_by_year
     
-    def load_observations(self) -> pd.DataFrame:
-        """Load temperature observations"""
-        obs_path = self.config.base_path / 'lake_temperature_observations.csv'
-        observations_df = pd.read_csv(obs_path)
+    def load_interpolated_observations(self) -> pd.DataFrame:
+        """
+        Load pre-interpolated observation data
+        """
+        interp_path = self.config.interpolated_data_path
         
-        # Convert dates
-        observations_df['date'] = pd.to_datetime(observations_df['date'])
+        if not interp_path.exists():
+            raise FileNotFoundError(f"Interpolated data not found: {interp_path}")
+        
+        # Read interpolated data (long format: site_id, date, depth, temp)
+        interp_df = pd.read_csv(interp_path)
+        interp_df['date'] = pd.to_datetime(interp_df['date'])
+        interp_df['site_id'] = interp_df['site_id'].astype(str)
         
         # Filter by time range
         start_dt = pd.to_datetime(self.config.analysis_range[0])
         end_dt = pd.to_datetime(self.config.analysis_range[1])
-        observations_df = observations_df[
-            (observations_df['date'] >= start_dt) &
-            (observations_df['date'] <= end_dt)
-        ].copy()
-
-        # Ice-free period filtering - only keep May through October
-        ice_free_mask = observations_df['date'].dt.month.isin(self.config.ice_free_months)
-        observations_df = observations_df[ice_free_mask]
-        print(f"Ice-free period observations: {len(observations_df)} records")
+        interp_df = interp_df[
+            (interp_df['date'] >= start_dt) &
+            (interp_df['date'] <= end_dt)
+        ]
         
-        # Convert site_id to string
-        observations_df['site_id'] = observations_df['site_id'].astype(str)
+        print(f"Loaded interpolated observations: {len(interp_df)} records")
+        print(f"Unique lakes: {interp_df['site_id'].nunique()}")
+        print(f"Date range: {interp_df['date'].min()} to {interp_df['date'].max()}")
         
-        return observations_df[['site_id', 'date', 'depth', 'temp']]
+        return interp_df
     
     def get_common_lakes(self, metadata_df: pd.DataFrame, 
-                        observations_df: pd.DataFrame,
+                        interp_obs_df: pd.DataFrame, 
                         embeddings_by_year: Dict,
-                        glm_data: Dict) -> List[str]:
+                        all_glm_data: Dict) -> List[str]: 
         """Find lakes present in all data sources"""
         
         # Get lake sets from each source
         metadata_lakes = set(metadata_df['site_id'].astype(str))
-        obs_lakes = set(observations_df['site_id'].astype(str))
-        glm_lakes = set(glm_data['site_ids'])
+        obs_lakes = set(interp_obs_df['site_id'].astype(str)) 
+        
+        # Get GLM lakes from all states
+        glm_lakes = set()
+        for state_data in all_glm_data.values():
+            glm_lakes.update(state_data['site_ids'])
         
         # Lakes with embeddings in all years
         embed_lakes = None
@@ -238,38 +252,41 @@ class MinnesotaDataLoader:
         
         # Load each data source
         metadata_df = self.load_static_features()
-        glm_data, lake_min_depths = self.load_glm_predictions()
+        all_glm_data = self.load_glm_predictions()
         embeddings_by_year = self.load_satellite_embeddings()
-        observations_df = self.load_observations()
+        
+        # Load interpolated observations
+        interp_observations_df = self.load_interpolated_observations()
+        lake_depth_info = self.get_lake_depth_info_from_observations(interp_observations_df) 
         
         # Find common lakes
         common_lakes = self.get_common_lakes(
-            metadata_df, observations_df, embeddings_by_year, glm_data
+            metadata_df, interp_observations_df, embeddings_by_year, all_glm_data
         )
         
         # Filter metadata to common lakes
         metadata_df = metadata_df[metadata_df['site_id'].isin(common_lakes)]
         
-        print(f"Data loading complete")
+        # Filter observations to common lakes
+        common_obs_df = interp_observations_df[interp_observations_df['site_id'].isin(common_lakes)]
+        n_obs_records = len(common_obs_df)
+        n_unique_dates = common_obs_df['date'].nunique()
+        n_unique_lake_dates = common_obs_df.groupby(['site_id', 'date']).ngroups
+
+        print(f"\nData loading complete")
+        print(f"Common lakes: {len(common_lakes)}")
+        print(f"Observation statistics for common lakes:")
+        print(f"  Total observation records: {n_obs_records:,}")
+        print(f"  Unique dates: {n_unique_dates}")
+        print(f"  Unique lake-date combinations: {n_unique_lake_dates:,}")
+        print(f"  Average obs per lake-date: {n_obs_records/n_unique_lake_dates:.1f}")
         
         return {
             'metadata': metadata_df,
-            'glm_data': glm_data,
-            'lake_min_depths': lake_min_depths,
+            'glm_data': all_glm_data,
+            'lake_depth_info': lake_depth_info, 
             'embeddings': embeddings_by_year,
-            'observations': observations_df,
-            'common_lakes': common_lakes
+            'observations': interp_observations_df, 
+            'common_lakes': common_lakes,
+            'depth_grid': self.global_depth_grid  # Global depth grid for all lakes
         }
-
-
-# Test the loader
-if __name__ == "__main__":
-    from config import Config
-    
-    config = Config()
-    loader = MinnesotaDataLoader(config)
-    
-    # Load all data
-    data = loader.load_all_data()
-    
-    print(f"\nLoaded {len(data['common_lakes'])} lakes with complete data")

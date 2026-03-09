@@ -1,136 +1,373 @@
 """
-Neural network model for Minnesota lake temperature prediction
-Handles 90-day meteorological data, static features, and satellite embeddings
-Predicts temperature profiles for 57 depth layers
+Neural network model for lake temperature prediction
+Handles meteorological data, static features, and satellite embeddings
+Predicts temperature profiles for variable depth layers (up to 47)
 """
 
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import Dict, Tuple, Optional
 
-
 class LSTMEncoder(nn.Module):
-    """LSTM encoder for meteorological time series"""
-    
-    def __init__(self, input_dim: int, hidden_dim: int, num_layers: int,
-                 dropout: float = 0.1, bidirectional: bool = True):
+    """
+    LSTM encoder with 3 stacked layers and BatchNorm
+    """
+    def __init__(self, input_dim: int, hidden_dim: int,
+                 dropout: float = 0.1, bidirectional: bool = False):
         super().__init__()
-        self.hidden_dim = hidden_dim
-        self.num_layers = num_layers
-        self.bidirectional = bidirectional
         
-        self.lstm = nn.LSTM(
-            input_size=input_dim,
-            hidden_size=hidden_dim,
-            num_layers=num_layers,
-            dropout=dropout if num_layers > 1 else 0,
-            bidirectional=bidirectional,
-            batch_first=True
-        )
+        # Calculate hidden sizes for 3 layers
+        # hidden_dim is the base size, divide by 2 and 4 for subsequent layers
+        hidden_size1 = hidden_dim
+        hidden_size2 = hidden_dim // 2
+        hidden_size3 = hidden_dim // 4
         
-        # Output dimension depends on bidirectional
-        self.output_dim = hidden_dim * (2 if bidirectional else 1)
+        # First LSTM layer and its auxiliary layers
+        self.lstm1 = nn.LSTM(input_dim, hidden_size1, batch_first=True)
+        self.bn1 = nn.BatchNorm1d(hidden_size1)
+        self.dropout1 = nn.Dropout(dropout)
+        
+        # Second LSTM layer and its auxiliary layers
+        self.lstm2 = nn.LSTM(hidden_size1, hidden_size2, batch_first=True)
+        self.bn2 = nn.BatchNorm1d(hidden_size2)
+        self.dropout2 = nn.Dropout(dropout)
+        
+        # Third LSTM layer and its auxiliary layers
+        self.lstm3 = nn.LSTM(hidden_size2, hidden_size3, batch_first=True)
+        self.bn3 = nn.BatchNorm1d(hidden_size3)
+        self.dropout3 = nn.Dropout(dropout)
+        
+        # Output dimension (last LSTM layer output)
+        self.output_dim = hidden_size3
+        
+    def _process_lstm_layer(self, x, lstm_layer, bn_layer, dropout_layer):
+        """Helper method to process data through one LSTM layer"""
+        x, _ = lstm_layer(x)
+        x = x.permute(0, 2, 1)
+        x = bn_layer(x)
+        x = x.permute(0, 2, 1)
+        x = dropout_layer(x)
+        return x
         
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
-            x: [batch_size, seq_len=90, input_dim=7]
+            x: [batch_size, seq_len=30, input_dim=7]
         Returns:
             encoded: [batch_size, output_dim]
         """
-        # LSTM forward pass
-        output, (hidden, cell) = self.lstm(x)
+        # Process through 3 LSTM layers
+        x = self._process_lstm_layer(x, self.lstm1, self.bn1, self.dropout1)
+        x = self._process_lstm_layer(x, self.lstm2, self.bn2, self.dropout2)
+        x = self._process_lstm_layer(x, self.lstm3, self.bn3, self.dropout3)
         
-        # Extract final hidden state
-        if self.bidirectional:
-            # Concatenate forward and backward final hidden states
-            forward_hidden = hidden[-2, :, :]
-            backward_hidden = hidden[-1, :, :]
-            encoded = torch.cat([forward_hidden, backward_hidden], dim=1)
-        else:
-            encoded = hidden[-1, :, :]
+        # Select the output of the last time step
+        encoded = x[:, -1, :]
         
         return encoded
 
 
-class FeatureFusion(nn.Module):
-    """Fuse meteorological, static, and embedding features"""
-    
-    def __init__(self, lstm_dim: int, static_dim: int, embedding_dim: int,
-                 fusion_dim: int, dropout: float = 0.1, activation: str = 'relu'):
+class PositionalEncoding(nn.Module):
+    """Positional encoding using sinusoidal functions"""
+    def __init__(self, d_model, dropout, max_len=5000):
         super().__init__()
+        self.dropout = nn.Dropout(p=dropout)
+
+        pe = torch.zeros(max_len, d_model)
+        position = torch.arange(0, max_len, dtype=torch.float32).unsqueeze(1)
+        div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
+
+        pe[:, 0::2] = torch.sin(position * div_term)
+        pe[:, 1::2] = torch.cos(position * div_term)
+        pe = pe.unsqueeze(0)
+
+        self.register_buffer('pe', pe)
+
+    def forward(self, x):
+        x = x + self.pe[:, :x.size(1), :]
+        return self.dropout(x)
+
+
+class TransformerEncoder(nn.Module):
+    """
+    Transformer encoder for meteorological sequences
+    """
+    def __init__(self, input_dim: int, hidden_dim: int, num_layers: int,
+                 dropout: float = 0.1):
+        super().__init__()
+
+        # Use hidden_dim as d_model
+        d_model = hidden_dim
         
-        # Project each feature type
-        self.lstm_proj = nn.Sequential(
-            nn.Linear(lstm_dim, fusion_dim),
-            nn.LayerNorm(fusion_dim),
-            self._get_activation(activation),
-            nn.Dropout(dropout)
+        # Project input features to d_model dimensions
+        self.input_projection = nn.Linear(input_dim, d_model)
+
+        # Add positional encoding
+        self.pos_encoder = PositionalEncoding(d_model, dropout, max_len=500)
+
+        # Transformer encoder layer
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=4,
+            dim_feedforward=d_model * 4,
+            dropout=dropout,
+            batch_first=True,
+            norm_first=True
         )
-        
-        # Projection for 13 static features
-        self.static_proj = nn.Sequential(
-            nn.Linear(static_dim, fusion_dim // 2), 
-            nn.LayerNorm(fusion_dim // 2),
-            self._get_activation(activation),
-            nn.Dropout(dropout)
+
+        # Stack encoder layers
+        self.transformer_encoder = nn.TransformerEncoder(
+            encoder_layer,
+            num_layers=num_layers
         )
-        
-        # Projection for embedding
-        self.embedding_proj = nn.Sequential(
-            nn.Linear(embedding_dim, fusion_dim // 2),
-            nn.LayerNorm(fusion_dim // 2),
-            self._get_activation(activation),
-            nn.Dropout(dropout)
-        )
-        
-        # Fusion layers
-        total_dim = fusion_dim + fusion_dim // 2 + fusion_dim // 2
-        self.fusion = nn.Sequential(
-            nn.Linear(total_dim, fusion_dim),
-            nn.LayerNorm(fusion_dim),
-            self._get_activation(activation),
-            nn.Dropout(dropout),
-            nn.Linear(fusion_dim, fusion_dim),
-            nn.LayerNorm(fusion_dim),
-            self._get_activation(activation)
-        )
-        
-        self.output_dim = fusion_dim
-        
-    def _get_activation(self, activation: str):
-        """Get activation function"""
-        if activation == 'relu':
-            return nn.ReLU()
-        elif activation == 'gelu':
-            return nn.GELU()
-        elif activation == 'elu':
-            return nn.ELU()
-        else:
-            return nn.ReLU()
-    
-    def forward(self, lstm_feat: torch.Tensor, static_feat: torch.Tensor,
-                embedding_feat: torch.Tensor) -> torch.Tensor:
+
+        # Final normalization and dropout
+        self.layer_norm = nn.LayerNorm(d_model)
+        self.dropout = nn.Dropout(dropout)
+
+        # Output dimension
+        self.output_dim = d_model
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Args:
-            lstm_feat: [batch_size, lstm_dim]
-            static_feat: [batch_size, 13]
-            embedding_feat: [batch_size, 64]
+            x: [batch_size, 30, input_dim=7]
         Returns:
-            fused: [batch_size, fusion_dim]
+            [batch_size, output_dim]
         """
-        # Project features
-        lstm_proj = self.lstm_proj(lstm_feat)
-        static_proj = self.static_proj(static_feat)
-        embedding_proj = self.embedding_proj(embedding_feat)
-        
-        # Concatenate and fuse
-        combined = torch.cat([lstm_proj, static_proj, embedding_proj], dim=1)
-        fused = self.fusion(combined)
-        
-        return fused
+        # Project input to d_model
+        x = self.input_projection(x)
 
+        # Add positional encoding
+        x = self.pos_encoder(x)
+
+        # Pass through Transformer encoder
+        x = self.transformer_encoder(x)
+
+        # Final normalization and dropout
+        x = self.layer_norm(x)
+        x = self.dropout(x)
+
+        # Select the last time step as output
+        encoded = x[:, -1, :]
+
+        return encoded
+
+class CNN_LSTMEncoder(nn.Module):
+    """
+    CNN-LSTM encoder: 3 CNN layers + 3 LSTM layers with BatchNorm
+    """
+    def __init__(self, input_dim: int, hidden_dim: int,
+                 dropout: float = 0.1):
+        super().__init__()
+        
+        # Calculate hidden sizes
+        hidden_size1 = hidden_dim
+        hidden_size2 = hidden_dim // 2
+        hidden_size3 = hidden_dim // 4
+        
+        # CNN filter sizes
+        num_filters_l1 = 32
+        num_filters_l2 = 64
+        num_filters_l3 = 128
+        kernel_size = 3
+        
+        # CNN layers for feature extraction
+        self.conv1 = nn.Conv1d(
+            in_channels=input_dim, 
+            out_channels=num_filters_l1,
+            kernel_size=kernel_size, 
+            padding='same'
+        )
+        self.pool1 = nn.MaxPool1d(kernel_size=2, stride=1, padding=1)
+        self.dropout_cnn1 = nn.Dropout(dropout)
+        
+        self.conv2 = nn.Conv1d(
+            in_channels=num_filters_l1,
+            out_channels=num_filters_l2,
+            kernel_size=kernel_size,
+            padding='same'
+        )
+        self.pool2 = nn.MaxPool1d(kernel_size=2, stride=1, padding=1)
+        self.dropout_cnn2 = nn.Dropout(dropout)
+        
+        self.conv3 = nn.Conv1d(
+            in_channels=num_filters_l2,
+            out_channels=num_filters_l3,
+            kernel_size=kernel_size,
+            padding='same'
+        )
+        self.pool3 = nn.MaxPool1d(kernel_size=2, stride=1, padding=1)
+        self.dropout_cnn3 = nn.Dropout(dropout)
+        
+        # First LSTM layer and its auxiliary layers
+        self.lstm1 = nn.LSTM(num_filters_l3, hidden_size1, batch_first=True)
+        self.bn1 = nn.BatchNorm1d(hidden_size1)
+        self.dropout1 = nn.Dropout(dropout)
+        
+        # Second LSTM layer and its auxiliary layers
+        self.lstm2 = nn.LSTM(hidden_size1, hidden_size2, batch_first=True)
+        self.bn2 = nn.BatchNorm1d(hidden_size2)
+        self.dropout2 = nn.Dropout(dropout)
+        
+        # Third LSTM layer and its auxiliary layers
+        self.lstm3 = nn.LSTM(hidden_size2, hidden_size3, batch_first=True)
+        self.bn3 = nn.BatchNorm1d(hidden_size3)
+        self.dropout3 = nn.Dropout(dropout)
+        
+        # Output dimension
+        self.output_dim = hidden_size3
+    
+    def _process_lstm_layer(self, x, lstm_layer, bn_layer, dropout_layer):
+        """Helper method to process data through one LSTM layer"""
+        x, _ = lstm_layer(x)
+        x = x.permute(0, 2, 1)
+        x = bn_layer(x)
+        x = x.permute(0, 2, 1)
+        x = dropout_layer(x)
+        return x
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            x: [batch_size, 30, input_dim=7]
+        Returns:
+            [batch_size, output_dim]
+        """
+        # Process through CNN layers
+        x_cnn = x.permute(0, 2, 1)  # [B, input_dim, 30]
+        
+        # Apply 3 CNN layers with pooling
+        x_cnn = F.relu(self.conv1(x_cnn))
+        x_cnn = self.pool1(x_cnn)
+        x_cnn = self.dropout_cnn1(x_cnn)
+        
+        x_cnn = F.relu(self.conv2(x_cnn))
+        x_cnn = self.pool2(x_cnn)
+        x_cnn = self.dropout_cnn2(x_cnn)
+        
+        x_cnn = F.relu(self.conv3(x_cnn))
+        x_cnn = self.pool3(x_cnn)
+        x_cnn = self.dropout_cnn3(x_cnn)
+        
+        # Reshape back for LSTM
+        x_cnn = x_cnn.permute(0, 2, 1)  # [B, seq_len, num_filters_l3]
+        
+        # Process through 3 LSTM layers
+        x = self._process_lstm_layer(x_cnn, self.lstm1, self.bn1, self.dropout1)
+        x = self._process_lstm_layer(x, self.lstm2, self.bn2, self.dropout2)
+        x = self._process_lstm_layer(x, self.lstm3, self.bn3, self.dropout3)
+        
+        # Select the output of the last time step
+        encoded = x[:, -1, :]
+        
+        return encoded
+
+class AttentionMechanism(nn.Module):
+    """
+    Attention mechanism implementation
+    """
+    def __init__(self, hidden_size):
+        super().__init__()
+        self.hidden_size = hidden_size
+        
+        # Attention layers
+        self.attn_hidden = nn.Linear(hidden_size * 2, hidden_size)
+        self.attn_score = nn.Linear(hidden_size, 1, bias=False)
+        
+    def forward(self, hidden, encoder_outputs):
+        """
+        Args:
+            hidden: [batch_size, hidden_size]
+            encoder_outputs: [batch_size, seq_len, hidden_size]
+        Returns:
+            context_vector: [batch_size, hidden_size]
+            attention_weights: [batch_size, seq_len]
+        """
+        seq_len = encoder_outputs.size(1)
+        
+        # Expand hidden state to match encoder_outputs time steps
+        hidden_expanded = hidden.unsqueeze(1).expand(-1, seq_len, -1)
+        
+        # Concatenate encoder outputs and hidden state
+        attn_input = torch.cat((encoder_outputs, hidden_expanded), dim=2)
+        
+        # Calculate attention scores
+        attn_hidden = torch.tanh(self.attn_hidden(attn_input))
+        score = self.attn_score(attn_hidden)
+        attention_weights = F.softmax(score.squeeze(2), dim=1)
+        
+        # Create context vector
+        context_vector = torch.bmm(attention_weights.unsqueeze(1), encoder_outputs)
+        context_vector = context_vector.squeeze(1)
+        
+        return context_vector, attention_weights
+
+
+class AttentionLSTMEncoder(nn.Module):
+    """
+    Attention-LSTM encoder: 3 LSTM layers + Attention mechanism
+    """
+    def __init__(self, input_dim: int, hidden_dim: int,
+                 dropout: float = 0.1):
+        super().__init__()
+        
+        # Calculate hidden sizes
+        hidden_size1 = hidden_dim
+        hidden_size2 = hidden_dim // 2
+        hidden_size3 = hidden_dim // 4
+        
+        # First LSTM layer and its auxiliary layers
+        self.lstm1 = nn.LSTM(input_dim, hidden_size1, batch_first=True)
+        self.bn1 = nn.BatchNorm1d(hidden_size1)
+        self.dropout1 = nn.Dropout(dropout)
+        
+        # Second LSTM layer and its auxiliary layers
+        self.lstm2 = nn.LSTM(hidden_size1, hidden_size2, batch_first=True)
+        self.bn2 = nn.BatchNorm1d(hidden_size2)
+        self.dropout2 = nn.Dropout(dropout)
+        
+        # Third LSTM layer and its auxiliary layers
+        self.lstm3 = nn.LSTM(hidden_size2, hidden_size3, batch_first=True)
+        self.bn3 = nn.BatchNorm1d(hidden_size3)
+        self.dropout3 = nn.Dropout(dropout)
+        
+        # Attention mechanism
+        self.attention = AttentionMechanism(hidden_size3)
+        
+        # Output dimension
+        self.output_dim = hidden_size3
+    
+    def _process_lstm_layer(self, x, lstm_layer, bn_layer, dropout_layer):
+        """Helper method to process data through one LSTM layer"""
+        x, _ = lstm_layer(x)
+        x = x.permute(0, 2, 1)
+        x = bn_layer(x)
+        x = x.permute(0, 2, 1)
+        x = dropout_layer(x)
+        return x
+        
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """
+        Args:
+            x: [batch_size, 30, input_dim=7]
+        Returns:
+            [batch_size, output_dim]
+        """
+        # Process through 3 LSTM layers
+        x = self._process_lstm_layer(x, self.lstm1, self.bn1, self.dropout1)
+        x = self._process_lstm_layer(x, self.lstm2, self.bn2, self.dropout2)
+        encoded_sequence = self._process_lstm_layer(x, self.lstm3, self.bn3, self.dropout3)
+        
+        # Get the last hidden state
+        decoder_hidden = encoded_sequence[:, -1, :]
+        
+        # Apply attention
+        context_vector, _ = self.attention(decoder_hidden, encoded_sequence)
+        
+        return context_vector
 
 class DepthDecoder(nn.Module):
     """Decode fused features to temperature profiles"""
@@ -168,46 +405,69 @@ class DepthDecoder(nn.Module):
         Args:
             x: [batch_size, input_dim]
         Returns:
-            predictions: [batch_size, n_depths=57]
+            predictions: [batch_size, n_depths]
         """
         return self.decoder(x)
 
 
 class LakeTemperatureModel(nn.Module):
-    """Lake-aware temperature prediction model with attention"""
+    """Lake-aware temperature prediction model with FiLM modulation"""
     
-    def __init__(self, config: Dict):
+    def __init__(self, config: Dict, encoder_type: str = 'lstm'):
         super().__init__()
         
-        self.n_depths = config['n_depths']  # 57
+        self.n_depths = config['n_depths']  # Variable depths (up to 47)
+        self.num_lake_types = config.get('num_lake_types', 11)  # Default to 11 lake types
         
-        # Phase 1: Lake Type Identification
-        self.lake_identifier = nn.Sequential(
+        # Phase 1: Lake Type Classification (based on static + embedding only)
+        self.lake_classifier = nn.Sequential(
             nn.Linear(config['static_dim'] + config['embedding_dim'], 128),  # 13+64 -> 128
             nn.ReLU(),
             nn.Dropout(config['dropout']),
             nn.Linear(128, 64),
             nn.ReLU(),
-            nn.Linear(64, 32)  # Lake type encoding
+            nn.Linear(64, self.num_lake_types)  # Output 11 lake type logits
         )
         
         # Phase 2: Weather Processing
-        self.lstm_encoder = LSTMEncoder(
-            input_dim=config['met_input_dim'],
-            hidden_dim=config['lstm_hidden_dim'],
-            num_layers=config['lstm_num_layers'],
-            dropout=config['dropout'],
-            bidirectional=config['bidirectional']
-        )
-        lstm_output_dim = config['lstm_hidden_dim'] * (2 if config['bidirectional'] else 1)
+        if encoder_type == 'lstm':
+            self.weather_encoder = LSTMEncoder(
+                input_dim=config['met_input_dim'],
+                hidden_dim=config['lstm_hidden_dim'],
+                dropout=config['dropout'],
+                bidirectional=config['bidirectional']
+            )
+        elif encoder_type == 'transformer':
+            self.weather_encoder = TransformerEncoder(
+                input_dim=config['met_input_dim'],
+                hidden_dim=config['lstm_hidden_dim'],
+                num_layers=config['lstm_num_layers'],
+                dropout=config['dropout']
+            )
+        elif encoder_type == 'cnn_lstm':
+            self.weather_encoder = CNN_LSTMEncoder(
+                input_dim=config['met_input_dim'],
+                hidden_dim=config['lstm_hidden_dim'],
+                dropout=config['dropout']
+            )
+        elif encoder_type == 'attention_lstm':
+            self.weather_encoder = AttentionLSTMEncoder(
+                input_dim=config['met_input_dim'],
+                hidden_dim=config['lstm_hidden_dim'],
+                dropout=config['dropout']
+            )
+        else:
+            raise ValueError(f"Unknown encoder_type: {encoder_type}")
         
-        # Phase 3: Lake-specific Modulation
-        self.modulation_gamma = nn.Linear(32, lstm_output_dim)  # Scale
-        self.modulation_beta = nn.Linear(32, lstm_output_dim)   # Shift
+        encoder_output_dim = self.weather_encoder.output_dim
         
-        # Phase 4: Adaptive Fusion
+        # Phase 3: Lake-specific FiLM Modulation (based on lake type probabilities)
+        self.modulation_gamma = nn.Linear(self.num_lake_types, encoder_output_dim)
+        self.modulation_beta = nn.Linear(self.num_lake_types, encoder_output_dim)
+        
+        # Phase 4: Adaptive Fusion (only modulated weather)
         self.fusion_layer = nn.Sequential(
-            nn.Linear(lstm_output_dim + 32, config['fusion_dim']),  # weather + lake_type
+            nn.Linear(encoder_output_dim, config['fusion_dim']),  # Only modulated weather features
             nn.LayerNorm(config['fusion_dim']),
             nn.ReLU(),
             nn.Dropout(config['dropout']),
@@ -228,30 +488,32 @@ class LakeTemperatureModel(nn.Module):
     
     def forward(self, batch: Dict) -> torch.Tensor:
 
-        # Identify lake type
+        # Identify lake type (based on static features + satellite embedding)
         lake_features = torch.cat([
             batch['static_features'],
             batch['embedding']
         ], dim=-1)
-        lake_type = self.lake_identifier(lake_features)  # [batch, 32]
+
+        # Classify lake type
+        lake_type_logits = self.lake_classifier(lake_features)  # [batch, 11]
+        lake_type_probs = F.softmax(lake_type_logits, dim=-1)   # [batch, 11] probability distribution
         
         # Process weather data
-        weather_features = self.lstm_encoder(batch['met_features'])  # [batch, lstm_dim]
+        weather_features = self.weather_encoder(batch['met_features'])  # [batch, encoder_output_dim]
         
-        # Apply lake-specific modulation (FiLM)
-        gamma = 1 + torch.tanh(self.modulation_gamma(lake_type)) * 0.5  # Scale between 0.5 and 1.5
-        beta = self.modulation_beta(lake_type)
+        # Apply lake-specific modulation (FiLM) using lake type probabilities
+        gamma = 1 + torch.tanh(self.modulation_gamma(lake_type_probs)) * 0.5  # Scale between 0.5 and 1.5
+        beta = self.modulation_beta(lake_type_probs)
         modulated_weather = gamma * weather_features + beta
         
-        # Fuse modulated weather with lake type
-        combined = torch.cat([modulated_weather, lake_type], dim=-1)
-        fused_features = self.fusion_layer(combined)
+        # Use only modulated weather features
+        fused_features = self.fusion_layer(modulated_weather)
         
         # Predict temperature profile
         predictions = self.depth_decoder(fused_features)
 
         return predictions
-    
+        
     def _initialize_weights(self):
         for module in self.modules():
             if isinstance(module, nn.Linear):
@@ -298,37 +560,3 @@ class MaskedMSELoss(nn.Module):
         loss = masked_error.sum() / n_valid
         
         return loss
-
-
-# Test the model
-if __name__ == "__main__":
-    from config import Config
-    
-    # Create config and model
-    config = Config()
-    model_config = config.get_model_config()
-    model = LakeTemperatureModel(model_config)
-    
-    # Create dummy batch
-    batch_size = 4
-    dummy_batch = {
-        'met_features': torch.randn(batch_size, 90, 7),
-        'static_features': torch.randn(batch_size, 13),
-        'embedding': torch.randn(batch_size, 64),
-        'target_temps': torch.randn(batch_size, 57),
-        'temp_mask': torch.ones(batch_size, 57, dtype=torch.bool)
-    }
-    
-    # Forward pass
-    predictions = model(dummy_batch)
-    print(f"Model output shape: {predictions.shape}")
-    print(f"Expected shape: [batch_size={batch_size}, n_depths=57]")
-    
-    # Test loss
-    criterion = MaskedMSELoss()
-    loss = criterion(predictions, dummy_batch['target_temps'], dummy_batch['temp_mask'])
-    print(f"Loss: {loss.item():.4f}")
-    
-    # Model parameters
-    total_params = sum(p.numel() for p in model.parameters())
-    print(f"Total parameters: {total_params:,}")
