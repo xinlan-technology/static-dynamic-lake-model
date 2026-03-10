@@ -398,6 +398,128 @@ class SimulationVisualizer:
             
             print(f"  Saved: {output_path.name} ({len(valid_gdf)} lakes)")
     
+    def _select_representative_lakes(self):
+        """
+        Select 4 representative lakes by depth category
+
+        Returns:
+            List of (site_id, max_depth, label) tuples
+        """
+        if self.full_results is None:
+            return []
+
+        lake_depths = self.full_results.groupby('site_id')['max_depth'].first().reset_index()
+        lake_depths = lake_depths.sort_values('max_depth')
+
+        bins = [0, 5, 15, 30, np.inf]
+        labels_cat = ['Shallow (<5m)', 'Medium-Shallow (5-15m)',
+                      'Medium-Deep (15-30m)', 'Deep (>30m)']
+        lake_depths['category'] = pd.cut(lake_depths['max_depth'], bins=bins, labels=labels_cat)
+
+        selected = []
+        for cat in labels_cat:
+            group = lake_depths[lake_depths['category'] == cat]
+            if len(group) == 0:
+                continue
+            median_depth = group['max_depth'].median()
+            idx = (group['max_depth'] - median_depth).abs().idxmin()
+            row = group.loc[idx]
+            selected.append((row['site_id'], row['max_depth'], cat))
+
+        return selected
+
+    def plot_individual_lake_profiles(self):
+        """
+        Generate 4 separate line plots for representative lakes (by depth)
+        Each saved as an individual file for Overleaf composition
+        - X axis: 26 weeks (May-Oct)
+        - Y axis: Temperature (°C)
+        - Each line: a representative depth level
+        - Data: 5-year weekly mean
+        """
+        print("\n" + "="*60)
+        print("Generating Individual Lake Temperature Profiles")
+        print("="*60)
+
+        if self.full_results is None:
+            print("  Warning: No full results, skipping individual profiles")
+            return
+
+        selected_lakes = self._select_representative_lakes()
+        if len(selected_lakes) == 0:
+            print("  Warning: No representative lakes found")
+            return
+
+        print(f"  Selected {len(selected_lakes)} lakes:")
+        for site_id, max_depth, label in selected_lakes:
+            print(f"    {label}: site {site_id} (max depth {max_depth:.1f}m)")
+
+        # Prepare data
+        results = self.full_results.copy()
+        results['date'] = pd.to_datetime(results['date'])
+        results['month'] = results['date'].dt.month
+        results['doy'] = results['date'].dt.dayofyear
+        results = results[(results['month'] >= 5) & (results['month'] <= 10)]
+
+        min_doy = results['doy'].min()
+        results['week'] = ((results['doy'] - min_doy) // 7).clip(0, 25) + 1
+
+        # 5 high-contrast colors for 5 lines (surface to bottom)
+        line_colors = ['#e41a1c', '#ff7f00', '#4daf4a', '#377eb8', '#984ea3']
+
+        month_ticks = [1, 5, 9, 14, 18, 22]
+        month_labels = ['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct']
+
+        for site_id, max_depth, label in selected_lakes:
+            lake_data = results[results['site_id'] == str(site_id)]
+
+            if len(lake_data) == 0:
+                print(f"  Skipping {label}: no data")
+                continue
+
+            # Select 5 evenly spaced depths, then deduplicate after grid matching
+            candidate_depths = np.linspace(0, max_depth, 5)
+            seen_cols = set()
+            plot_items = []
+            for depth in candidate_depths:
+                col, actual_depth = self._find_depth_col(depth)
+                if col not in seen_cols and col in lake_data.columns:
+                    seen_cols.add(col)
+                    plot_items.append((col, actual_depth))
+
+            fig, ax = plt.subplots(figsize=(6, 4))
+
+            for i, (col, actual_depth) in enumerate(plot_items):
+                weekly = lake_data.groupby('week')[col].mean()
+                if weekly.isna().all():
+                    continue
+
+                color = line_colors[i] if i < len(line_colors) else '#333333'
+                ax.plot(weekly.index, weekly.values,
+                       color=color, linewidth=1.5,
+                       label=f'{actual_depth:.0f}m')
+
+            ax.set_xticks(month_ticks)
+            ax.set_xticklabels(month_labels, fontweight='bold')
+            ax.set_xlabel('Month', fontweight='bold', fontsize=11)
+            ax.set_ylabel('Temperature (°C)', fontweight='bold', fontsize=11)
+            ax.set_ylim(0, 32)
+            ax.legend(fontsize=8, loc='upper left', ncol=2, framealpha=0.8)
+            ax.grid(True, alpha=0.3)
+
+            for tick_label in ax.get_xticklabels() + ax.get_yticklabels():
+                tick_label.set_fontweight('bold')
+
+            plt.tight_layout()
+
+            # Save each lake as a separate file
+            depth_tag = f'{max_depth:.0f}m'
+            output_path = self.output_dir / f'lake_profile_{depth_tag}_{site_id}.png'
+            plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
+            plt.close()
+
+            print(f"  Saved: {output_path.name}")
+
     def plot_stratification_scatter(self):
         """
         Generate 6 scatter plots: stratification gradient vs lake characteristics
@@ -535,6 +657,7 @@ class SimulationVisualizer:
         
         # Generate all figures
         self.plot_thermal_heatmap()
+        self.plot_individual_lake_profiles()
         self.plot_spatial_maps()
         self.plot_stratification_scatter()
         
