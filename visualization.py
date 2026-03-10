@@ -202,8 +202,11 @@ def plot_study_area_combined(df, output_path='study_area_combined.png'):
     n_bins = 25
     ax_area.hist(log_areas, bins=n_bins, color='#3498db', edgecolor='none', alpha=0.8)
     
-    ax_area.set_xlabel('Lake Area (km², log₁₀)', fontweight='bold', fontsize=10)
+    ax_area.set_xlabel('Lake Area (km²)', fontweight='bold', fontsize=10)
     ax_area.set_ylabel('Number of Lakes', fontweight='bold', fontsize=10)
+    tick_values = np.arange(np.floor(log_areas.min()), np.ceil(log_areas.max()) + 1)
+    ax_area.set_xticks(tick_values)
+    ax_area.set_xticklabels([f'{10**v:g}' for v in tick_values])
     ax_area.spines['top'].set_visible(False)
     ax_area.spines['right'].set_visible(False)
     ax_area.tick_params(axis='both', labelsize=9)
