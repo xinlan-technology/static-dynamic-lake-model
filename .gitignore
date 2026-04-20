@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+.ipynb_checkpoints/
+*.pth
+*.nc
+nldas_cache.pkl
+checkpoints/
+logs/
+.DS_Store

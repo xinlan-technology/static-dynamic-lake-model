@@ -590,7 +590,7 @@ def analyze_correlations():
     2. All feature pairs with |r| > 0.5
     3. Max |r| for each feature
 
-    Run with: python shap_analysis.py --correlations
+    Called as the first step of the main pipeline (python shap_analysis.py).
     """
     config = Config()
 
@@ -702,8 +702,6 @@ def analyze_correlations():
 
 
 def main():
-    import sys
-
     np.random.seed(42)
     torch.manual_seed(42)
 

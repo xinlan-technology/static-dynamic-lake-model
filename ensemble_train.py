@@ -1,6 +1,5 @@
 """
 Train Depth-wise Ensemble for Multi-State Lake Temperature Prediction
-Simplified version: No early stopping, no plotting
 """
 
 import torch
@@ -176,36 +175,34 @@ class EnsembleTrainer:
         )
         
         best_val_loss = float('inf')
-        best_model_state = None
         patience_counter = 0
-        
+
         for epoch in range(1, epochs + 1):
             # Train
             train_loss = self.train_epoch(
                 model, dataloaders['train'], criterion, optimizer
             )
-            
+
             # Validate
             val_loss, val_rmse = self.validate(
                 model, dataloaders['val'], criterion
             )
-            
+
             # Record history
             self.history['train_loss'].append(train_loss)
             self.history['val_loss'].append(val_loss)
             self.history['val_rmse'].append(val_rmse)
-            
+
             # Learning rate scheduling
             scheduler.step(val_loss)
-            
-            # Early stopping
+
+            # Track best val loss for early stopping (final-epoch weights are kept)
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
-                best_model_state = model.state_dict().copy()
                 patience_counter = 0
             else:
                 patience_counter += 1
-            
+
             # Logging
             if epoch % 10 == 0 or epoch == 1:
                 current_lr = optimizer.param_groups[0]['lr']
@@ -214,16 +211,13 @@ class EnsembleTrainer:
                       f"Val Loss: {val_loss:.4f}, "
                       f"Val RMSE: {val_rmse:.4f}°C, "
                       f"LR: {current_lr:.2e}")
-            
+
             # Early stopping check
             if patience_counter >= patience:
                 print(f"\nEarly stopping at epoch {epoch}")
                 break
-        
-        # Load best model
-        if best_model_state:
-            model.load_state_dict(best_model_state)
-            print(f"\nTraining complete. Best val loss: {best_val_loss:.4f}")
+
+        print(f"\nTraining complete. Final val loss: {val_loss:.4f} (best seen: {best_val_loss:.4f})")
         
         return model
     

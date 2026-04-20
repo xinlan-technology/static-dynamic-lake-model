@@ -116,42 +116,38 @@ class Trainer:
         start_idx = len(self.history['train_loss'])
         
         best_val_loss = float('inf')
-        best_model_state = None
-        best_epoch = 0
 
         # Early stopping counter
         patience_counter = 0
-        
+
         for epoch in range(1, epochs + 1):
             # Train
             train_loss = self.train_epoch(train_loader, criterion, optimizer,
                                          self.config.hp.grad_clip_norm)
-            
+
             # Validate
             val_loss, val_rmse = self.validate(val_loader, criterion)
-            
+
             # Record history
             self.history['train_loss'].append(train_loss)
             self.history['val_loss'].append(val_loss)
             self.history['val_rmse'].append(val_rmse)
-            
+
             # Learning rate scheduling
             scheduler.step()
-            
-            # Save best model
+
+            # Track best val loss for early stopping (final-epoch weights are kept)
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
-                best_model_state = self.model.state_dict().copy()
-                best_epoch = epoch
                 patience_counter = 0
             else:
                 patience_counter += 1
-            
+
             # Early stopping check
             if patience_counter >= patience:
                 print(f"\nEarly stopping at epoch {epoch}")
                 break
-            
+
             # Logging
             if epoch % 10 == 0 or epoch == epochs:
                 current_lr = optimizer.param_groups[0]['lr']
@@ -160,11 +156,8 @@ class Trainer:
                       f"Val Loss: {val_loss:.4f}, "
                       f"Val RMSE: {val_rmse:.4f}°C, "
                       f"LR: {current_lr:.2e}")
-        
-        # Load best model
-        if best_model_state:
-            self.model.load_state_dict(best_model_state)
-            print(f"Pretraining complete. Best val loss: {best_val_loss:.4f} at epoch {best_epoch}")
+
+        print(f"Pretraining complete. Final val loss: {val_loss:.4f} (best seen: {best_val_loss:.4f})")
         
         # Save pretraining history
         if save_history:
@@ -216,43 +209,39 @@ class Trainer:
         start_idx = len(self.history['train_loss'])
         
         best_val_loss = initial_val_loss
-        best_model_state = self.model.state_dict().copy()
-        best_epoch = 0
 
         # Early stopping counter
         patience_counter = 0
-        
+
         for epoch in range(1, epochs + 1):
 
             # Train
             train_loss = self.train_epoch(train_loader, criterion, optimizer,
                                          self.config.hp.grad_clip_norm)
-            
+
             # Validate
             val_loss, val_rmse = self.validate(val_loader, criterion)
-            
+
             # Record history
             self.history['train_loss'].append(train_loss)
             self.history['val_loss'].append(val_loss)
             self.history['val_rmse'].append(val_rmse)
-            
+
             # Learning rate scheduling
             scheduler.step(val_loss)
-            
-            # Save best model
+
+            # Track best val loss for early stopping (final-epoch weights are kept)
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
-                best_model_state = self.model.state_dict().copy()
-                best_epoch = epoch
                 patience_counter = 0
             else:
                 patience_counter += 1
-            
+
             # Early stopping check
             if patience_counter >= patience:
                 print(f"\nEarly stopping at epoch {epoch}")
                 break
-            
+
             # Logging
             if epoch % 10 == 0 or epoch == epochs:
                 current_lr = optimizer.param_groups[0]['lr']
@@ -261,11 +250,8 @@ class Trainer:
                       f"Val Loss: {val_loss:.4f}, "
                       f"Val RMSE: {val_rmse:.4f}°C,"
                       f"LR: {current_lr:.2e}")
-        
-        # Load best model
-        if best_model_state:
-            self.model.load_state_dict(best_model_state)
-            print(f"Fine-tuning complete. Best val loss: {best_val_loss:.4f} at epoch {best_epoch}")
+
+        print(f"Fine-tuning complete. Final val loss: {val_loss:.4f} (best seen: {best_val_loss:.4f})")
         
         # Save finetuning history
         if save_history:

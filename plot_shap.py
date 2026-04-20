@@ -318,7 +318,7 @@ class SHAPVisualizer:
 
         corr_static_path = self.shap_dir / 'correlation_static.csv'
         if not corr_static_path.exists():
-            print("  correlation_static.csv not found. Run: python shap_analysis.py --correlations")
+            print("  correlation_static.csv not found. Run: python shap_analysis.py")
             return
 
         corr_static = pd.read_csv(corr_static_path, index_col=0)
@@ -356,7 +356,7 @@ class SHAPVisualizer:
 
         corr_met_path = self.shap_dir / 'correlation_met.csv'
         if not corr_met_path.exists():
-            print("  correlation_met.csv not found. Run: python shap_analysis.py --correlations")
+            print("  correlation_met.csv not found. Run: python shap_analysis.py")
             return
 
         corr_met = pd.read_csv(corr_met_path, index_col=0)
