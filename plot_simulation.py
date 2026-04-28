@@ -497,7 +497,7 @@ class SimulationVisualizer:
                 color = line_colors[i] if i < len(line_colors) else '#333333'
                 ax.plot(weekly.index, weekly.values,
                        color=color, linewidth=1.5,
-                       label=f'{actual_depth:.0f}m')
+                       label=f'{actual_depth:g}m')
 
             ax.set_xticks(month_ticks)
             ax.set_xticklabels(month_labels, fontweight='bold')
