@@ -51,7 +51,11 @@ class MultiStateDataLoader:
         return merged_df
 
     def load_glm_inventory(self) -> Dict:
-        """Return each state's GLM inventory (path, sites, dates, depths) without reading temperatures."""
+        """Return each state's GLM inventory (path, sites, dates, depths) without reading temperatures.
+
+        Dates are those within data_range and the analysis months; depths are cut to max_n_depths.
+        Also sets global_depth_grid, the longest state grid; every state's grid must be its leading part.
+        """
         import xarray as xr
         all_glm_data = {}
 
@@ -120,7 +124,7 @@ class MultiStateDataLoader:
         return all_glm_data
 
     def get_lake_depth_info_from_observations(self, observations: pd.DataFrame) -> Dict:
-        """Return {site_id: {'observed_max_depth': deepest observed depth}}."""
+        """Return {site_id: {'observed_max_depth': deepest depth (m) of all the site's observation rows}}."""
         max_depths = observations.groupby('site_id')['depth'].max()
         return {
             str(site_id): {'observed_max_depth': observed_max_depth}
@@ -154,7 +158,7 @@ class MultiStateDataLoader:
         return embeddings_by_year
 
     def load_observations(self) -> pd.DataFrame:
-        """Return the observations, at measured depths, within the analysis range and analysis months."""
+        """Return the prepared observations, at their grid depths, within the analysis range and analysis months."""
         observations_path = self.config.observations_path
 
         if not observations_path.exists():
@@ -261,5 +265,5 @@ class MultiStateDataLoader:
             'embeddings': embeddings_by_year,
             'observations': common_obs_df,
             'common_lakes': common_lakes,
-            'depth_grid': self.global_depth_grid  # longest state depth grid (m), used for all lakes
+            'depth_grid': self.global_depth_grid  # longest state depth grid (m), used for all sites
         }

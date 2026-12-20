@@ -1,4 +1,4 @@
-"""Run one stage: prepare, search, oof, final, select, sampling or evaluate."""
+"""Run one workflow command: prepare, search, oof, final, select, sampling or evaluate."""
 
 import sys
 
@@ -36,12 +36,12 @@ def main():
         from lake_model.evaluation.run import evaluate_models
         _, selected = load_selected_ensemble(config)
         evaluate_models(config, device)
-        # Built last so that only one copy of the inputs is resident at a time
+        # Built after evaluate_models, which loads the inputs itself, so that one copy at a time is in memory
         context = ExperimentData(config)
         from lake_model.experiment.sampling import predict_rates
         predict_rates(context, selected, device)
 
 
 if __name__ == '__main__':
-    with step(Config().fixed.output_path):
+    with step(Config()):
         main()

@@ -1,4 +1,8 @@
-"""Table S1 and Figure 1: study population, subsets, depth grid and raw records (Sections 2.2, 3.1 and 4)."""
+"""Table S1 and Figure 1: study population, subsets, states, depth grid and raw records (Sections 2.2, 3.1 and 4).
+
+table_S1.csv: Table S1(a), the lake objects, waterbodies, dates and observations of each subset.
+table_states.csv: Table S1(b), the lake objects of each state and their share of all lake objects.
+"""
 
 import calendar
 from itertools import groupby
@@ -10,6 +14,7 @@ from analysis.common import (ATTRIBUTES, USED_INPUTS, exact_decimals, read_csv, 
                              waterbodies, write_table)
 
 WINTER_MONTHS = (12, 1, 2, 3)
+LARGEST_STATES = 4  # states whose lake objects Section 2.2.1 gives one by one; the other states are counted together
 SUBSETS = (  # id, row label, purpose, sample
     ('R', 'R', 'Model development', 'R'),
     ('H', 'H', 'Hyperparameter tuning', 'H (tuning subset of R)'),
@@ -28,6 +33,8 @@ COUNTS = (  # id, column, statistical unit, rule, inputs
      'distinct (site_id, date) of the used observations', USED_INPUTS),
     ('observations', 'Obs.', 'observation', 'rows of the used observations', USED_INPUTS),
 )
+STATE_INPUTS = ['site_roles', 'lake_metadata']
+STATE_SHARE = 'lake objects of the state / lake objects of the sample'
 
 
 def subset_masks(lakes):
@@ -38,7 +45,8 @@ def subset_masks(lakes):
 
 
 def add_subsets(context, lakes, masks):
-    """Table S1, the T share of lake objects, the folds and the T lake objects per maximum-depth stratum."""
+    """Table S1(a) (table_S1.csv), the T share of lake objects, the folds and the T lake objects per maximum-depth
+    stratum."""
     numbers = context.numbers
     observations = used_profiles(context)
     rows = []
@@ -71,38 +79,69 @@ def add_subsets(context, lakes, masks):
                     inputs=['site_roles'])
 
 
+def ranked_states(lakes, top):
+    """Lake objects of each state, largest first and ties in alphabetical order; raises ValueError if the states
+    ranked top and top + 1 have the same number of lake objects."""
+    counts = lakes.groupby('state').Hylak_id.nunique().sort_values(ascending=False, kind='stable')
+    if len(counts) > top and counts.iloc[top - 1] == counts.iloc[top]:
+        raise ValueError(f'The states ranked {top} and {top + 1} by lake objects have the same number of lake objects')
+    return counts
+
+
 def add_states(numbers, lakes, masks):
-    """Number of states, lake objects and shares per state in all subsets and in R, and states absent from T."""
-    inputs = ['site_roles', 'lake_metadata']
+    """Number of states, lake objects and share of each state, share of the state with the most lake objects in R,
+    and the states absent from T."""
     states = lakes.state.nunique()
     numbers.add('all.states', states, decimals=0, unit='count', sample='all waterbodies', stat_unit='state',
-                n={'waterbodies': len(lakes)}, rule='distinct state', inputs=inputs)
-    for key in ('all', 'R'):
-        members = lakes[masks[key]]
-        total = members.Hylak_id.nunique()
-        fields = dict(sample=key, stat_unit='lake object', n={'lake_objects': total}, inputs=inputs)
-        for state, count in members.groupby('state').Hylak_id.nunique().items():
-            numbers.add(f'{key}.state.{state}.lake_objects', count, decimals=0, unit='count',
-                        rule='distinct Hylak_id of the state', **fields)
-            numbers.add_percent(f'{key}.state.{state}.lake_object_share', count, total, 1,
-                                rule='lake objects of the state / lake objects of the sample', **fields)
+                n={'waterbodies': len(lakes)}, rule='distinct state', inputs=STATE_INPUTS)
+    total = lakes.Hylak_id.nunique()
+    fields = dict(sample='all', stat_unit='lake object', n={'lake_objects': total}, inputs=STATE_INPUTS)
+    for state, count in lakes.groupby('state').Hylak_id.nunique().items():
+        numbers.add(f'all.state.{state}.lake_objects', count, decimals=0, unit='count',
+                    rule='distinct Hylak_id of the state', **fields)
+        numbers.add_percent(f'all.state.{state}.lake_object_share', count, total, 1, rule=STATE_SHARE, **fields)
+    development = lakes[masks['R']]
+    ranked = ranked_states(development, 1)
+    total = development.Hylak_id.nunique()
+    numbers.add_percent(f'R.state.{ranked.index[0]}.lake_object_share', int(ranked.iloc[0]), total, 1,
+                        sample='R', stat_unit='lake object', n={'lake_objects': total}, rule=STATE_SHARE,
+                        inputs=STATE_INPUTS)
     numbers.add('T.states_absent', sorted(set(lakes.state) - set(lakes.state[masks['T']])), decimals=None,
                 unit='state', sample='all waterbodies and T', stat_unit='state', n={'states': states},
-                rule='states of the waterbodies without a waterbody in T', inputs=inputs)
+                rule='states of the waterbodies without a waterbody in T', inputs=STATE_INPUTS)
 
 
-def add_lake_objects(numbers, lakes):
-    """Lake objects with several waterbodies, and the medians of mean depth and surface area over lake objects."""
-    shared = lakes[lakes.groupby('Hylak_id').site_id.transform('size').gt(1)]
-    numbers.add('all.lake_objects.shared', shared.Hylak_id.nunique(), decimals=0, unit='count',
-                sample='all waterbodies', stat_unit='lake object', n={'waterbodies': len(shared)},
-                rule='lake objects with more than one waterbody', inputs=['site_roles'])
-    largest = shared[shared.Lake_area.eq(shared.Lake_area.max())]
-    numbers.add('all.lake_objects.shared.largest_area.lake_names', sorted(largest.lake_name.astype(str)),
-                decimals=None, unit='name', sample='all waterbodies', stat_unit='waterbody',
-                n={'waterbodies': len(largest)},
-                rule='lake_name of the waterbodies of the largest-area lake object with more than one waterbody',
-                inputs=['site_roles', 'site_metadata', 'lake_metadata'])
+def state_table(context, lakes):
+    """Table S1(b) (table_states.csv): lake objects and share of each state (the numbers of add_states), largest
+    first, and their total; the lake objects of the LARGEST_STATES largest states, and the number and lake objects
+    of the other states."""
+    numbers = context.numbers
+    entries = numbers.entries
+    total = lakes.Hylak_id.nunique()
+    counts = ranked_states(lakes, LARGEST_STATES)
+    if counts.sum() != total:
+        raise ValueError('The lake objects of the states do not add up to the lake objects')
+    largest, other = counts.iloc[:LARGEST_STATES], counts.iloc[LARGEST_STATES:]
+    fields = dict(sample='all', stat_unit='lake object', n={'lake_objects': total}, inputs=STATE_INPUTS)
+    numbers.add(f'all.state.largest_{LARGEST_STATES}.lake_objects', largest.sum(), decimals=0, unit='count',
+                rule=f'lake objects of the {LARGEST_STATES} states with the most lake objects', **fields)
+    numbers.add('all.state.other.states', len(other), decimals=0, unit='count', sample='all', stat_unit='state',
+                n={'states': len(counts)}, rule=f'states other than the {LARGEST_STATES} with the most lake objects',
+                inputs=STATE_INPUTS)
+    numbers.add('all.state.other.lake_objects', other.sum(), decimals=0, unit='count',
+                rule=f'lake objects of the states other than the {LARGEST_STATES} with the most lake objects',
+                **fields)
+    share = numbers.add_percent('all.state.total.lake_object_share', counts.sum(), total, 1,
+                                rule='sum over the states of their lake objects / lake objects of the sample',
+                                **fields)
+    rows = [[state, *(entries[f'all.state.{state}.{name}']['text'] for name in ('lake_objects', 'lake_object_share'))]
+            for state in counts.index]
+    rows.append(['Total', entries['all.lake_objects']['text'], share])
+    write_table(context.out, 'states', pd.DataFrame(rows, columns=['State', 'Lake objects', 'Share (%)']))
+
+
+def add_medians(numbers, lakes):
+    """Figure 1: medians of mean depth and surface area over lake objects."""
     objects = lakes.drop_duplicates('Hylak_id')
     for column, unit, decimals in (('Depth_avg', 'm', 1), ('Lake_area', 'km2', 2)):
         numbers.add(f'all.{column}.median', objects[column].median(), decimals=decimals, unit=unit,
@@ -131,7 +170,8 @@ def add_depth_grid(numbers, path):
 
 
 def add_raw_records(context, lakes):
-    """Raw temperature records of the waterbodies in the analysis years: all, analysis months, December-March."""
+    """Shares of the analysis months and of December-March in the raw temperature records of the waterbodies in
+    the analysis years."""
     settings = runtime_settings(context)
     first, last = pd.to_datetime(settings['analysis_range'])
     raw = read_csv(context.file('lake_temperature_observations'), usecols=['site_id', 'date'])
@@ -139,24 +179,23 @@ def add_raw_records(context, lakes):
     fields = dict(sample='raw records of the study waterbodies in the analysis years', stat_unit='record',
                   n={'records': len(month), 'waterbodies': len(lakes)},
                   inputs=['lake_temperature_observations', 'site_roles', 'protocol'])
-    context.numbers.add('raw.records', len(month), decimals=0, unit='count', rule='rows', **fields)
     for months in (settings['months'], WINTER_MONTHS):
         count = int(month.isin(months).sum())
         name = f'{calendar.month_abbr[months[0]]}_{calendar.month_abbr[months[-1]]}'.lower()
-        context.numbers.add(f'raw.records.{name}', count, decimals=0, unit='count',
-                            rule=f'rows in months {list(months)}', **fields)
         context.numbers.add_percent(f'raw.records.{name}.share', count, len(month), 0,
                                     rule=f'rows in months {list(months)} / rows', **fields)
 
 
 def run(context):
-    """Add Table S1 and the population, subset, state, depth-grid and raw-record numbers."""
+    """Write table_S1.csv (Table S1(a)) and table_states.csv (Table S1(b)) and add the population, subset, state,
+    depth-grid and raw-record numbers."""
     lakes = waterbodies(context)
     if lakes.groupby('Hylak_id')[['state', *ATTRIBUTES]].nunique().gt(1).any().any():
         raise ValueError('Waterbodies of one lake object differ in state or HydroLAKES attributes')
     masks = subset_masks(lakes)
     add_subsets(context, lakes, masks)
     add_states(context.numbers, lakes, masks)
-    add_lake_objects(context.numbers, lakes)
+    state_table(context, lakes)
+    add_medians(context.numbers, lakes)
     add_depth_grid(context.numbers, context.file('depth_grid'))
     add_raw_records(context, lakes)

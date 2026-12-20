@@ -1,4 +1,4 @@
-"""GLM temperatures matched to the observed test rows."""
+"""GLM temperatures matched to the observed T rows."""
 
 import numpy as np
 import pandas as pd
@@ -7,7 +7,10 @@ from lake_model.data.glm import DEPTH_TOLERANCE, open_glm_temperature, read_prof
 
 
 def align_glm_predictions(predictions, glm_data):
-    """Join by lake, timestamp and physical depth; retain unmatched rows."""
+    """Add glm_temp: the GLM temperature at each row's waterbody, date and depth (within DEPTH_TOLERANCE).
+
+    Rows without a valid GLM temperature keep NaN; glm_match_status gives the reason.
+    """
     result = predictions.copy()
     dates = pd.to_datetime(result['date'])
     result['glm_temp'] = np.nan

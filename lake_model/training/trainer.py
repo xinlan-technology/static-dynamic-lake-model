@@ -12,7 +12,11 @@ from lake_model.models.lake_temperature import MaskedMSELoss
 
 
 def set_global_seed(seed):
-    """Seed Python, NumPy and PyTorch, and make cuDNN deterministic."""
+    """Seed Python's random module, NumPy's global RNG and the PyTorch CPU and CUDA generators.
+
+    Also selects deterministic cuDNN algorithms and turns off cuDNN benchmarking for the whole process;
+    torch.use_deterministic_algorithms is not set.
+    """
     seed = int(seed)
     random.seed(seed)
     np.random.seed(seed)
@@ -69,7 +73,7 @@ class Trainer:
         }
 
     def train_epoch(self, dataloader, optimizer):
-        """Train for one epoch and return the mean loss of the updating batches."""
+        """Train for one epoch and return the mean loss of the updating batches (inf if there are none)."""
         self.model.train()
         total_loss = 0
         n_batches = 0
@@ -102,7 +106,11 @@ class Trainer:
 
     def _run_stage(self, stage, train_loader, val_loader, epochs, optimizer,
                    step_scheduler, patience, initial=None):
-        """Train one stage and restore its best validation state; initial is the (loss, rmse) of epoch 0."""
+        """Train one stage and restore the state with the lowest validation loss.
+
+        The stage stops early after patience consecutive epochs without a lower validation loss.
+        initial: the validation (MSE, RMSE) of the starting state, which then counts as epoch 0.
+        """
         if initial is None:
             rows, best_model_state = [], None
             best_val_loss = best_val_rmse = float('inf')
@@ -159,7 +167,10 @@ class Trainer:
         )
 
     def finetune(self, train_loader, val_loader, epochs, patience=50):
-        """Stage 2: fine-tune on observations; the starting state is epoch 0."""
+        """Stage 2: fine-tune on observations at 0.3 times the learning rate.
+
+        The starting state counts as epoch 0, so it is restored if no epoch lowers the validation loss.
+        """
         print_banner("Stage 2: Observation Fine-tuning")
         initial = self.validate(val_loader)
         print(f"Initial validation loss: {initial[0]:.4f}, RMSE: {initial[1]:.4f}°C")

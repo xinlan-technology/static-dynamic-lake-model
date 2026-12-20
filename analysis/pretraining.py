@@ -1,21 +1,27 @@
-"""Table S4 and Table S5 (panels a-d), and their numbers in Sections 3.1.2, 3.2 and 4.
+"""Tables S4 and S5 and their numbers in Sections 3.1.2, 3.2 and 4: GLM pretraining and the comparison with GLM.
 
-Table S4: lake-weighted and pooled RMSE of the four encoders at each GLM sampling rate on S and T.
-Table S5: (a) the selected ensemble on T without (0%) and with GLM pretraining, overall and by depth band;
-(b) GLM, the encoders and the ensemble on the T rows with a finite GLM temperature; (c) the same rows split
-by observed temperature, 3-5 degC against the rest; (d) used observations between 3 and 5 degC by month
-and depth band.
+table_S4.csv: Table S4, lake-weighted and pooled RMSE of the four encoders on S and T at each GLM sampling rate.
+table_S5.csv, panel a: Table S5(a), the ensemble on T without (0%) and with GLM pretraining, overall and by depth band.
+table_S5.csv, panel b: Table S5(b), GLM, the encoders and the ensemble on the T rows with a finite GLM temperature.
+table_S5.csv, panel c: Table S5(c), GLM and the ensemble on the rows of (b), observed 3-5 degC against the others.
+table_S5.csv, panel d: Table S5(d), used observations between 3 and 5 degC by month and depth band, and their share.
+table_pretraining_effect.csv: Table S5(e), the ensemble on S and T at 0% and each other rate minus 0%, and on T the
+primary rate minus 0% by depth band, with intervals.
+Section 3.1.2 also quotes the share of the T observations held by the ceil(n/3) lake objects with the most
+observations, and the pooled RMSE change on these and on the other lake objects.
 """
 
 import calendar
+import math
 
 import numpy as np
 import pandas as pd
 
-from analysis.common import (DEPTH_BANDS, LABELS, SAMPLING_RATES, USED_INPUTS, add_errors, depth_bands, read_csv,
-                             runtime_settings, selected_candidate, used_profiles, write_table)
+from analysis.common import (DEPTH_BANDS, LABELS, SAMPLING_RATES, USED_INPUTS, add_errors, add_intervals,
+                             depth_bands, read_csv, runtime_settings, same_rows, selected_candidate, used_profiles,
+                             write_table)
 from lake_model.config import ENCODER_TYPES
-from lake_model.evaluation.metrics import error_summary
+from lake_model.evaluation.metrics import bootstrap_metrics_by_lake, error_summary
 
 ALL_DEPTHS = ('all_depths', 'All depths')
 NEAR_FOUR = (3.0, 5.0)  # observed temperature band (degC), both ends included
@@ -25,22 +31,18 @@ COUNTS = ('lake_objects', 'observations')
 
 
 def run(context):
-    """Write table_S4.csv and table_S5.csv and add their numbers."""
+    """Write table_S4.csv (Table S4), table_S5.csv (Table S5(a)-(d)) and table_pretraining_effect.csv
+    (Table S5(e)) and add their numbers."""
     primary = f"{round(100 * runtime_settings(context)['glm_sampling_rate']):03d}"
     write_table(context.out, 'S4', sampling_rates(context, primary))
     panels = [pretraining(context, primary), glm_comparison(context), near_four(context)]
     write_table(context.out, 'S5', pd.concat(panels, ignore_index=True).fillna(''))
-
-
-def same_rows(frames, columns):
-    """True if all frames hold the same values in columns, row by row."""
-    first, *others = (frame[columns].reset_index(drop=True) for frame in frames)
-    return all(first.equals(other) for other in others)
+    write_table(context.out, 'pretraining_effect', pretraining_effect(context, primary))
 
 
 def sampling_rates(context, primary):
-    """Table S4; the encoder reductions on T at the primary rate; the rates at which every encoder is lower
-    than at 0% on both S and T."""
+    """Table S4; the encoder reductions on T at the primary rate; the rates at which every encoder has a lower
+    lake-weighted RMSE than at 0% on both S and T."""
     numbers, table, lake_rmse, sizes = context.numbers, [], {}, {}
     for role in 'ST':
         inputs = [f'predictions_{role}_{rate}' for rate in SAMPLING_RATES]
@@ -84,7 +86,8 @@ def sampling_rates(context, primary):
 
 
 def pretraining(context, primary):
-    """Table S5(a): pred_ensemble on T at 0% (sampling predictions) and at the primary rate (test predictions)."""
+    """Table S5(a): pred_ensemble on T at 0% (sampling predictions) and at the primary rate (test predictions),
+    overall and by depth band; the numbers of most_observed."""
     numbers = context.numbers
     arms = {'000': 'predictions_T_000', primary: 'test_predictions'}
     frames = {rate: read_csv(context.file(key)) for rate, key in arms.items()}
@@ -121,7 +124,37 @@ def pretraining(context, primary):
                  >= summaries['000', band]['lake_weighted_rmse']], decimals=None, unit='depth band', sample='T',
                 stat_unit='lake object', n={'depth_bands': len(DEPTH_BANDS)}, inputs=inputs,
                 rule=f'depth bands whose lake-weighted RMSE at {int(primary)}% is not below that at 0%')
+    most_observed(numbers, frames, primary, inputs)
     return pd.DataFrame(table)
+
+
+def most_observed(numbers, frames, primary, inputs):
+    """The ceil(n/3) of the n T lake objects with the most observations and their share of the observations; the
+    pooled RMSE of pred_ensemble at the primary rate minus that at 0% on them and on the other lake objects.
+
+    frames: the T predictions at 0% and at the primary rate, with the same rows.
+    """
+    lakes = frames['000'].Hylak_id
+    counts = lakes.value_counts()
+    k = math.ceil(len(counts) / 3)
+    if counts.iloc[k - 1] == counts.iloc[k]:
+        raise ValueError('The lake objects with the most observations are ambiguous: tied observation counts')
+    most = lakes.isin(counts.index[:k]).to_numpy()
+    count, total = int(most.sum()), len(most)
+    numbers.add_percent('T.most_observed.observation_share', count, total, 0, sample='T', stat_unit='observation',
+                        n={'lake_objects': len(counts), 'most_observed': count, 'observations': total},
+                        rule='100 * observations of the ceil(n / 3) of the n lake objects with the most observations '
+                             '/ observations', inputs=inputs)
+    groups = {'most_observed': (f'T, the {k} lake objects with the most observations', most),
+              'less_observed': (f'T, the other {len(counts) - k} lake objects', ~most)}
+    for group, (sample, rows) in groups.items():
+        summaries = {rate: error_summary(frame[rows], 'pred_ensemble') for rate, frame in frames.items()}
+        add_errors(numbers, f'T.{group}', summaries[primary], ('lake_objects',), 0, sample, inputs)
+        numbers.add(f'T.{group}.pooled_rmse_difference', summaries[primary]['rmse'] - summaries['000']['rmse'],
+                    decimals=3, unit='degC', sample=sample, stat_unit='observation',
+                    n={'lake_objects': summaries[primary]['n_lakes'],
+                       'observations': summaries[primary]['n_observations']},
+                    rule=f'pooled RMSE at {int(primary)}% minus pooled RMSE at 0%', inputs=inputs)
 
 
 def glm_comparison(context):
@@ -187,4 +220,57 @@ def near_four(context):
                                           rule='100 * count / rows of the cell')
             row.update({f'{label} / n': f'{count:,}', f'{label} / %': percent})
         table.append(row)
+    return pd.DataFrame(table)
+
+
+def pretraining_effect(context, primary):
+    """Table S5(e): pred_ensemble on S and T at all depths at 0% and the paired difference of each other GLM
+    sampling rate from 0%, and on T the primary rate minus 0% by depth band, with lake-object bootstrap intervals;
+    also the mean bias on S at the primary rate. On T the primary rate is read from the test predictions, as in
+    Table S5(a)."""
+    numbers, table = context.numbers, []
+    for role in 'ST':
+        sources = {rate: f'predictions_{role}_{rate}' for rate in SAMPLING_RATES}
+        if role == 'T':
+            sources[primary] = 'test_predictions'
+        frames = {rate: read_csv(context.file(key)) for rate, key in sources.items()}
+        if not same_rows(frames.values(), [*KEYS, 'Hylak_id', 'depth_value', 'true_temp']):
+            raise ValueError(f'The {role} predictions of the GLM sampling rates differ in rows')
+        data = frames['000'][['Hylak_id', 'true_temp']].copy()
+        for rate, frame in frames.items():
+            data[f'pred_{rate}'] = frame.pred_ensemble.to_numpy()
+        parts = [(ALL_DEPTHS, SAMPLING_RATES, data)]
+        if role == 'T':
+            bands = depth_bands(frames['000'].depth_value)
+            parts += [(band, ('000', primary), data[bands == band[0]]) for band in DEPTH_BANDS.items()]
+        for band, rates, part in parts:
+            key, label = band
+            intervals, pairs = bootstrap_metrics_by_lake(
+                part[['Hylak_id', 'true_temp', *(f'pred_{rate}' for rate in rates)]],
+                comparison_pairs=[(rate, '000') for rate in rates[1:]], with_bias=True)
+            first = intervals.iloc[0]
+            n = {'lake_objects': int(first.n_lakes), 'observations': int(first.n_observations),
+                 'bootstrap_replicates': int(first.n_bootstrap)}
+            add_errors(numbers, f'{role}.ensemble.glm_rate.{key}', first, COUNTS, 0, f'{role}, {label}',
+                       [sources[rate] for rate in rates])
+            cells = {}
+            if band == ALL_DEPTHS:
+                cells['0%'] = add_intervals(numbers, f'{role}.ensemble.glm_rate_000.{key}',
+                                            intervals[intervals.model.eq('000')], 'pred_ensemble',
+                                            f'{role}, GLM sampling rate 0%, {label}', n, [sources['000']])
+            for rate in rates[1:]:
+                cells[f'{int(rate)}% - 0%'] = add_intervals(
+                    numbers, f'{role}.ensemble.glm_rate_{rate}_minus_000.{key}', pairs[pairs.model.eq(rate)],
+                    f'pred_ensemble at the GLM sampling rate {int(rate)}% minus that of pred_ensemble at 0%',
+                    f'{role}, {label}', n, [sources[rate], sources['000']])
+            table += [{'Set': role, 'Depth band': label, 'Comparison': comparison,
+                       'Lake objects': f"{n['lake_objects']:,}", 'Obs.': f"{n['observations']:,}",
+                       **{HEADERS[stat]: texts[stat] for stat in HEADERS}} for comparison, texts in cells.items()]
+            if role == 'S':
+                # Section 3.1.2 quotes the mean bias on S at the primary rate; on T it is in Table S5(a).
+                bias = intervals[intervals.model.eq(primary) & intervals.metric.eq('bias')].estimate.item()
+                numbers.add(f'S.ensemble.glm_rate_{primary}.{key}.bias', bias, decimals=3, unit='degC',
+                            sample=f'S, GLM sampling rate {int(primary)}%, {label}', stat_unit='observation', n=n,
+                            rule='mean over observations of predicted minus observed of pred_ensemble',
+                            inputs=[sources[primary]])
     return pd.DataFrame(table)

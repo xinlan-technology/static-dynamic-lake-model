@@ -1,19 +1,16 @@
-"""Table 1, Figure 5 and Figure S2: feature groups, grouped SHAP values and input correlations (Sections 2.6 and 3.2).
+"""Table 1, Figure 5, Figure S2 and Table S9: feature groups, grouped SHAP values and input correlations.
 
-Table 1: the groups of PHYSICS_GROUPS with their model inputs, and the number of inputs by type.
-Figure 5: mean absolute grouped SHAP value of the ensemble by group and depth, its mean over the depths, peak and
-rank, the sums over the meteorological and over the static and embedding groups, the depths at which the order
-reverses, and the T waterbodies behind each depth.
-Figure S2 and Section 3.2: Pearson r of named input pairs; Section 3.2: the input pairs among all inputs with |r|
-above a threshold, and the largest |r| of latitude with an embedding dimension.
+table_1.csv, Table 1: the groups of PHYSICS_GROUPS with their inputs; numbers of inputs by group and by input type.
+Figure 5 and Section 3.2: grouped SHAP value of the ensemble by group and depth; sums, peaks, means, ranks, crossings.
+Section 3.2: the T waterbodies with an observation at each SHAP depth.
+table_shap_shares.csv, Table S9: shares under the groups of Table 1, and the T profiles and waterbodies by depth.
+Figure S2 and Section 3.2: r of named input pairs, pairs with |r| > THRESHOLD, largest |r| of latitude with embedding.
 """
-
-import re
 
 import numpy as np
 import pandas as pd
 
-from analysis.common import depth_id, exact_decimals, read_csv, window_id, write_table
+from analysis.common import depth_id, exact_decimals, read_csv, slug, window_id, write_table
 from lake_model.interpretability.features import (ALL_FEATURES, DEPTH_INDICES, DEPTH_LABELS, EMBED_FEATURES,
                                                   MET_FEATURES, PHYSICS_GROUPS, STATIC_FEATURES)
 
@@ -27,11 +24,6 @@ PAIRS = (('correlation_met', 'LongWave', 'AirTemp'), ('correlation_static', 'Lak
 THRESHOLD = 0.5             # |r| above which an input pair counts as correlated
 LATITUDE = 'Pour_lat'
 SHAP = ['ensemble_grouped_shap']
-
-
-def slug(name):
-    """Id part of a group name."""
-    return re.sub(r'\W+', '_', name).strip('_')
 
 
 def top_run(holds, condition):
@@ -49,9 +41,9 @@ def bottom_run(holds, condition):
 
 
 def run(context):
-    """Write table_1.csv and add the feature-group, grouped SHAP and correlation numbers."""
+    """Write Tables 1 and S9 (table_1.csv, table_shap_shares.csv) and add the group, SHAP and correlation numbers."""
     members = feature_groups(context)
-    grouped_shap(context, members)
+    shares(context, members, *grouped_shap(context, members))
     correlations(context)
 
 
@@ -92,8 +84,9 @@ def depth_support(context, depths):
 
 
 def grouped_shap(context, members):
-    """Grouped SHAP values by group and depth, the sums over the meteorological and over the static and embedding
-    groups, and the depths at which the order of groups and sums reverses."""
+    """Figure 5: grouped SHAP values by group and depth, the meteorological and the static and embedding sums, peak
+    depths, means over the depths, ranks, and the depths at which the order reverses; returns the values and
+    depth_support."""
     shap = read_csv(context.file('ensemble_grouped_shap'), index_col=0)
     if list(shap.columns) != DEPTH_LABELS or sorted(shap.index) != sorted(members):
         raise ValueError('ensemble_grouped_shap.csv needs one row per group and the columns DEPTH_LABELS')
@@ -116,19 +109,18 @@ def grouped_shap(context, members):
         for at in depths:
             add(f'shap.{key}.{depth_id(at)}', values[at], rule=f'{rule} at {at:g} m',
                 n={'profiles': int(support.profiles[at]), 'waterbodies': int(support.waterbodies[at])}, **value)
-        peak = values.idxmax()
-        add(f'shap.{key}.peak_depth', peak, decimals=exact_decimals(peak), rule=f'depth of the largest {rule}',
-            **place)
+        if key != 'meteorological_sum':  # peak depths of the groups and of the static and embedding sum
+            peak = values.idxmax()
+            add(f'shap.{key}.peak_depth', peak, decimals=exact_decimals(peak), rule=f'depth of the largest {rule}',
+                **place)
 
     overall, ranks = shap.mean(axis=1), shap.rank(ascending=False, method='min')
     low, high = RANK_WINDOW
     inside = [at for at in depths if low <= at <= high]
     for group in members:
-        key, peak = slug(group), shap.loc[group].idxmax()
+        key = slug(group)
         add(f'shap.{key}.overall', overall[group], n=every,
             rule=f'mean over the depths of the mean absolute grouped SHAP value of {group}', **value)
-        add(f'shap.{key}.peak_rank', int(ranks.at[group, peak]), **rank,
-            rule=f'rank of {group} among the {len(members)} groups at its peak depth, 1 = largest')
         add(f'shap.{key}.{window_id(low, high)}.max_rank', int(ranks.loc[group, inside].max()), **rank,
             rule=f'largest rank of {group} among the {len(members)} groups over the depths in [{low}, {high}] m, '
                  '1 = largest')
@@ -155,10 +147,35 @@ def grouped_shap(context, members):
     add('shap.largest_at_surface.min', shap.loc[surface, :through].min(), n=every,
         rule=f'smallest value of {surface} over the depths from the surface at which it is the largest group',
         **value)
+    return shap, support
+
+
+def shares(context, members, shap, support):
+    """Table S9, table_shap_shares.csv: 100 * the mean absolute grouped SHAP value of each group, and of the
+    meteorological groups together, / the sum over the groups, by depth; and the T profiles and waterbodies."""
+    total = shap.sum()
+    series = {slug(group): (group, shap.loc[group], f'mean absolute grouped SHAP value of {group}')
+              for group in members}
+    meteorological = [group for group, (kind, _) in members.items() if kind == 'meteorological']
+    series['meteorological_sum'] = ('Meteorological groups', shap.loc[meteorological].sum(),
+                                    'sum over the meteorological groups of the mean absolute grouped SHAP value')
+    add, table = context.numbers.add, []
+    for key, (label, values, rule) in series.items():
+        cells = [add(f'shap.{key}.share.{depth_id(at)}', 100 * values[at] / total[at], decimals=1, unit='percent',
+                     sample='T', stat_unit='profile', inputs=SHAP,
+                     n={'profiles': int(support.profiles[at]), 'waterbodies': int(support.waterbodies[at])},
+                     rule=f'100 * {rule} / its sum over the {len(members)} groups, at {at:g} m')
+                 for at in shap.columns]
+        table.append([label, *cells])
+    table += [[label, *(f'{int(count):,}' for count in support[column])]
+              for label, column in (('Profiles', 'profiles'), ('Waterbodies', 'waterbodies'))]
+    write_table(context.out, 'shap_shares',
+                pd.DataFrame(table, columns=['Row', *(f'{at:g} m' for at in shap.columns)]))
 
 
 def correlations(context):
-    """Pearson r of the input pairs in PAIRS, and the input pairs with |r| > THRESHOLD among all inputs."""
+    """Figure S2 and Section 3.2: Pearson r of the input pairs in PAIRS, the input pairs with |r| > THRESHOLD among
+    all inputs and among the embedding dimensions, and the largest |r| of LATITUDE with an embedding dimension."""
     add = context.numbers.add
     for key, first, second in PAIRS:
         add(f'corr.{first}.{second}', read_csv(context.file(key), index_col=0).at[first, second], decimals=2,
@@ -167,12 +184,14 @@ def correlations(context):
     matrix = read_csv(context.file('correlation_features'), index_col=0).loc[ALL_FEATURES, ALL_FEATURES]
     above = np.triu(np.abs(matrix.to_numpy()) > THRESHOLD, k=1)
     embedding = matrix.index.isin(EMBED_FEATURES)
+    dimensions = int(embedding.sum())
     prefix = 'corr.abs_r_above_' + f'{THRESHOLD:g}'.replace('.', 'p')
     fields = dict(sample='all waterbody-date profiles', stat_unit='input pair', inputs=['correlation_features'])
-    count = dict(decimals=0, unit='count', n={'pairs': len(matrix) * (len(matrix) - 1) // 2}, **fields)
-    add(f'{prefix}.pairs', int(above.sum()), rule=f'input pairs with |r| > {THRESHOLD:g}', **count)
+    count = dict(decimals=0, unit='count', **fields)
+    add(f'{prefix}.pairs', int(above.sum()), n={'pairs': len(matrix) * (len(matrix) - 1) // 2},
+        rule=f'input pairs with |r| > {THRESHOLD:g}', **count)
     add(f'{prefix}.embedding_pairs', int(above[np.ix_(embedding, embedding)].sum()),
+        n={'pairs': dimensions * (dimensions - 1) // 2},
         rule=f'input pairs of two embedding dimensions with |r| > {THRESHOLD:g}', **count)
     add(f'corr.{LATITUDE}.embedding.max_abs_r', matrix.loc[LATITUDE, EMBED_FEATURES].abs().max(), decimals=2,
-        unit='r', n={'pairs': int(embedding.sum())}, rule=f'largest |r| of {LATITUDE} with an embedding dimension',
-        **fields)
+        unit='r', n={'pairs': dimensions}, rule=f'largest |r| of {LATITUDE} with an embedding dimension', **fields)

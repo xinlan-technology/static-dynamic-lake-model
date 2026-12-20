@@ -1,4 +1,4 @@
-"""Feature names, SHAP depths, physics-based feature groups and the masked mean |SHAP| used by the plots."""
+"""Feature names, SHAP depths, the eight physics-based feature groups and the masked mean |SHAP|."""
 
 from collections import OrderedDict
 
@@ -7,7 +7,7 @@ import numpy as np
 from lake_model.data.loading import HYDROLAKES_FEATURES
 from lake_model.data.preprocessing import MET_FEATURES
 
-# 84 model inputs: 13 static, 7 meteorological, 64 satellite embedding
+# 84 input features: 13 static, 7 meteorological (30 days each), 64 embedding
 STATIC_FEATURES = HYDROLAKES_FEATURES
 EMBED_FEATURES = [f'Embed-{i + 1:02d}' for i in range(64)]
 ALL_FEATURES = STATIC_FEATURES + MET_FEATURES + EMBED_FEATURES
@@ -31,9 +31,9 @@ GROUP_NAMES = list(PHYSICS_GROUPS)
 
 
 def masked_mean_abs(values, mask):
-    """Mean |values| [samples, rows, 11 depths] over the samples observed at each depth (mask [samples, 47]).
+    """Return the mean |values| [samples, groups, 11 depths] over the samples observed at each depth: [groups, 11].
 
-    A depth without observations gives 0.
+    mask: [samples, 47], True where observed. A depth without observations gives 0.
     """
     valid = mask[:, DEPTH_INDICES]
     return (

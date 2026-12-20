@@ -1,4 +1,4 @@
-"""Optuna hyperparameter search of each encoder on the tuning lakes of role R."""
+"""Optuna hyperparameter search of each encoder on the tuning subset of R."""
 
 import gc
 import math
@@ -15,6 +15,7 @@ from lake_model.training.trainer import Trainer, set_global_seed
 
 HYPEROPT_PRETRAIN_EPOCHS = 50
 HYPEROPT_FINETUNE_EPOCHS = 100
+# Lists are categorical choices, dicts suggest_float arguments; reordering keys or choices changes the trials
 SEARCH_SPACE = {
     'lstm_hidden_dim': [32, 64, 128],
     'fusion_dim': [128, 256],
@@ -50,6 +51,7 @@ class HyperparameterOptimizer:
                              optuna_version=optuna.__version__)
 
     def objective(self, trial):
+        """Train one setting and return the lake-weighted MSE on the tuning-validation lake objects."""
         params = {name: trial.suggest_categorical(name, choices) if isinstance(choices, list)
                   else trial.suggest_float(name, **choices) for name, choices in SEARCH_SPACE.items()}
         seed = self.config.training.seed + trial.number
@@ -64,7 +66,7 @@ class HyperparameterOptimizer:
         trainer.finetune(obs['train'], obs['val'], epochs=HYPEROPT_FINETUNE_EPOCHS)
         rows = predict(trainer.model, {'normalization_stats': obs['stats']}, self.obs['val'],
                        self.encoder_type, self.context.protocol['depth_grid'], self.context.lakes, self.device)
-        # Objective: mean over the tuning-validation lake objects of their MSE
+        # Mean over the lake objects (Hylak_id) of each object's MSE
         squared = (rows[f'pred_{self.encoder_type}']-rows.true_temp)**2
         value = float(squared.groupby(rows.Hylak_id).mean().mean())
         del trainer, obs, glm
@@ -76,6 +78,7 @@ class HyperparameterOptimizer:
         return value
 
     def optimize(self):
+        """Run or resume the search to search_trials finite trials; write trials.csv and best_params.json."""
         journal = optuna.storages.journal
         path = str(self.root / 'study.log')
         storage = optuna.storages.JournalStorage(journal.JournalFileBackend(
@@ -89,13 +92,20 @@ class HyperparameterOptimizer:
         elif stored != self.settings:
             changed = [name for name, value in self.settings.items() if (stored or {}).get(name) != value]
             raise ValueError(f'{path} was started with other values of {changed}; use a new run folder')
+        # Trials left running by an interrupted session count as failed
         for trial in study.trials:
             if trial.state == optuna.trial.TrialState.RUNNING:
                 study.tell(trial.number, state=optuna.trial.TrialState.FAIL)
+        # Replaces the sampler above before any trial is drawn. The seed is the configured seed plus the
+        # number of stored trials: a resumed search does not repeat the draws of its first trials, but its
+        # remaining trials can differ from those of an uninterrupted search.
         study.sampler = optuna.samplers.TPESampler(seed=self.config.training.seed+len(study.trials))
+
         def completed():
+            """Return the completed trials with a finite value."""
             return [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE
                     and t.value is not None and math.isfinite(t.value)]
+
         target = self.config.training.search_trials
         if len(completed()) > target:
             raise ValueError('More completed trials than the configured number of search trials')
@@ -115,5 +125,6 @@ class HyperparameterOptimizer:
 
 
 def run_search(context, device):
+    """Search the hyperparameters of every encoder, one after another."""
     for encoder in ENCODER_TYPES:
         HyperparameterOptimizer(context, encoder, device).optimize()

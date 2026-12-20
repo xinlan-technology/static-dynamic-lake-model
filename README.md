@@ -2,263 +2,177 @@
 
 Code of the study "Integrating Process-Based Knowledge with Interpretable Ensemble Deep Learning for Lake Temperature Prediction in the Midwestern United States".
 
-The code predicts the water temperature of a lake on one day at 47 depth layers from 0 to 70 m. A prediction uses three inputs: the daily weather of the 30 days that end on that day (7 variables), 13 static attributes of the lake, and a vector of 64 numbers for the lake and that year (the *embedding*). Four models are trained, one for each of four encoders: LSTM, Transformer, CNN-LSTM and Attention-LSTM. The encoder is the part of a model that reads the weather sequence. A search selects the layer sizes and the dropout rate for each encoder. The rest of the design is the same. Each model is trained first on temperatures simulated by the General Lake Model (GLM) and then on observed temperatures. An ensemble combines the four predictions with one weight per encoder and depth layer. The code also computes 90% prediction intervals, the importance of groups of inputs (SHAP values), and daily predictions for June to October of 2017 to 2021.
+The model predicts the water temperature of a waterbody on one day at 47 depth layers from 0 to 70 m. It reads the daily weather of the 30 days that end on that day (7 variables), 13 static lake attributes, and a 64-dimensional satellite embedding of the watershed for that year. Four models are trained, one for each encoder (LSTM, Transformer, CNN-LSTM and Attention-LSTM); the encoder is the part of the network that reads the weather sequence. Each model is pretrained on temperatures simulated by the General Lake Model (GLM) and then fine-tuned on observed temperatures. An ensemble combines the four predictions with one weight per encoder and depth layer. The code also computes 90% prediction intervals, grouped SHAP values, daily profiles for June to October of 2017 to 2021, and the sensitivity analyses of the paper. The scripts in `analysis/` then compute the tables and numbers of the paper.
 
 ## Terms
 
-- *Waterbody*: one `site_id` of the input files. The console output and some file names call a waterbody a *site*.
-- *Lake object*: one lake of the HydroLAKES database, identified by `Hylak_id`. Several waterbodies can belong to one lake object.
-- *Role*: every lake object has one of four roles: R (model development), S (ensemble selection), C (interval calibration) or T (final evaluation). See [Lake roles and metrics](#lake-roles-and-metrics).
-- *Encoder*: the part of a model that reads the weather sequence. In file names, `<encoder>` is `lstm`, `transformer`, `cnn_lstm` or `attention_lstm`.
-- *Fit*: one training of one model. It has two stages: the first on temperatures simulated by GLM (pretraining), the second on observed temperatures (fine-tuning).
-- *GLM sampling rate*: the share of the days simulated by GLM that the first training stage uses. The share is taken for each waterbody of R, from its simulated days in June to October of 2017 to 2021. At 0% there is no first stage.
-- *RMSE*: root-mean-square error.
-- *Sample*: one waterbody on one date, with the three inputs and the temperatures at the depth layers.
-- *Workflow*: the 12 commands of the main program, grouped in six modules and run one after the other. [Workflow](#workflow) lists them. Some messages of the code call a command a *stage*.
-- *Run folder*: the folder into which the main program (`lake_model/`) writes its outputs (`output_path` in `lake_model/config.py`, `OUTPUT_DIR` in the notebook `Colab_Run.ipynb`).
-- *Analysis folder*: the folder into which the export (`python -m analysis.export`, see [Analysis](#analysis)) writes the tables of the paper and `paper_numbers.json` (`ANALYSIS_DIR` in the notebook).
+- **Waterbody**: one `site_id` of the input files (a *site* in much of the code and in file names).
+- **Lake object**: one HydroLAKES lake (`Hylak_id`). Several waterbodies can belong to one lake object; they always share its role.
+- **Roles**: R (model development), S (ensemble selection), C (interval calibration) and T (final evaluation). S, C and T each hold 10% of the lake objects (76 in the paper): they are chosen together, stratified by three classes of the metadata maximum depth (the largest `max_depth` among the waterbodies of a lake object: below 10 m, 10 to below 20 m, 20 m and more), and then allocated at random to the three roles. Within R, 20% of the lake objects, chosen in the same way, form the tuning subset of the hyperparameter search (107 in the paper, split at random into 80 for training and 27 for validation); the other R lake objects are divided into five folds within each class.
+- **Fit**: one training of one model, first on GLM temperatures (pretraining), then on observations (fine-tuning). A fit with the selected hyperparameters keeps 10% of its lake objects for early stopping (53 of the 533 R lake objects for the final models); in the hyperparameter search, the validation lake objects of the tuning subset serve for early stopping and for the objective.
+- **GLM sampling rate**: the share of the GLM days of each R waterbody that pretraining uses. The main models use 10% (the primary rate in the code); 0% means no pretraining.
+- **Pooled RMSE**: the RMSE over all observations. **Lake-weighted RMSE**: the square root of the mean over lake objects of their mean squared errors, so that every lake object has the same weight.
 
-## Repository layout
+## Repository
 
 | Path | Content |
 |---|---|
-| `Colab_Run.ipynb` | Notebook that starts the main program and the analysis on Google Colab. |
-| `requirements.txt` | Python packages, each with its version, that the notebook installs in addition to PyTorch. |
-| `lake_model/` | Main program. It writes one run folder. |
-| `analysis/` | Computes the tables and numbers of the paper from a run folder. |
+| `Colab_Run.ipynb` | Runs the workflow and the export on Google Colab. |
+| `requirements.txt` | Package versions; the notebook installs PyTorch separately. |
+| `lake_model/config.py` | Input and output paths, data dimensions and training settings. |
+| `lake_model/data/` | Reading of the inputs and construction of the samples. |
+| `lake_model/models/` | The four encoders, the FiLM conditioning on the static lake attributes and the embedding, the depth decoder and the masked loss. |
+| `lake_model/training/` | Training of one model and the hyperparameter search. |
+| `lake_model/experiment/` | Roles, fits, ensemble candidates and their selection, GLM sampling rates, and the workflow. |
+| `lake_model/ensembles/` | The weighted combination of the four predictions. |
+| `lake_model/evaluation/` | Predictions for C and T, metrics, prediction intervals and the model-comparison figures. |
+| `lake_model/interpretability/` | Input correlations, grouped SHAP values and their figures. |
+| `lake_model/simulation/` | Daily predictions for every waterbody and their figures. |
+| `lake_model/visualization/` | Study-area map and histograms. `us_states.geojson` holds the state outlines (Natural Earth, 1:110m Admin 1, public domain). |
+| `lake_model/sensitivity/` | SHAP values under three groupings of the inputs, and the final fits with and without the embedding. |
+| `lake_model/checkpoints.py`, `io_utils.py`, `plot_style.py` | Loading and checking of saved models, file writing, and the figure style. |
+| `analysis/` | One script per part of the paper, the shared helpers (`common.py`) and `export.py`, which runs them all (see [Tables and numbers](#tables-and-numbers)). |
 
-`lake_model/`
+## Data
 
-| Path | Content |
-|---|---|
-| `config.py` | Paths, data dimensions and training settings. |
-| `data/` | Reads the input files and builds the samples. |
-| `models/` | The four encoders, the decoder and the loss. |
-| `training/` | Two-stage training of one model, and the hyperparameter search. |
-| `experiment/` | Lake roles, the fits, the ensemble candidates and their selection, the GLM sampling-rate experiment, the workflow and its status file. |
-| `ensembles/` | The weighted combination of the four predictions, and a check of the input normalization. |
-| `evaluation/` | Predictions for the lake objects of C and T, error metrics, prediction intervals and the model-comparison figures. |
-| `interpretability/` | Correlations among the inputs, grouped SHAP values and their figures. |
-| `simulation/` | Daily predictions for all waterbodies and their figures. |
-| `visualization/` | Study-area map and histograms, and the state outlines `us_states.geojson` used in the maps (from Natural Earth, 1:110m Admin 1; public domain). |
-| `checkpoints.py`, `io_utils.py`, `plot_style.py` | Loading of saved models, file writers, figure style and figure export. |
+Apart from the state outlines in `us_states.geojson`, the repository holds no data. The inputs come from public sources:
 
-`analysis/`
+- GLM simulations, temperature observations and NLDAS daily weather: the USGS data release on Midwest lake temperatures, https://doi.org/10.5066/P9EQQER7
+- Lake attributes: HydroLAKES, https://www.hydrosheds.org/products/hydrolakes
+- Satellite embeddings: the AlphaEarth Foundations Satellite Embedding dataset (Google and Google DeepMind), https://developers.google.com/earth-engine/datasets/catalog/GOOGLE_SATELLITE_EMBEDDING_V1_ANNUAL, averaged over the NHDPlus HR watershed of each waterbody without its open water, https://www.usgs.gov/national-hydrography/nhdplus-high-resolution
 
-| Script | Computes |
-|---|---|
-| `export.py` | Runs the scripts below and writes the tables and `paper_numbers.json`. |
-| `common.py` | Helpers shared by the scripts. |
-| `population.py` | Table S1, and the numbers of Figure 1 and of Sections 2.2, 3.1 and 4 on the waterbodies and lake objects, the roles, the depth grid and the raw observation records. |
-| `ensemble.py` | Tables 2, S2 and S3, and the numbers of Section 3.1.1 on Figure 4b and 4c. |
-| `robustness.py` | Tables 3 and S8, and their numbers in Sections 3.1.1 and 4: errors of the selected ensemble on T by group (thirds of a lake attribute, groups of states, months, depth bands). |
-| `pretraining.py` | Tables S4 and S5, and their numbers in Sections 3.1.2, 3.2 and 4. |
-| `intervals.py` | Tables S6 and S7, and the numbers of Section 3.1.3 and Figure 9. |
-| `extremes.py` | The numbers of Section 3.1.1 on the errors of the selected ensemble, and `table_highest_rmse_profiles.csv`. |
-| `shap_correlation.py` | Table 1, and the numbers of Figure 5, Figure S2 and Sections 2.6 and 3.2. |
-| `product.py` | The numbers of Sections 2.7 and 3.3 and of Figures 6, 7 and 8. |
+The code starts from prepared files. The steps that filter the observations, match the waterbodies to HydroLAKES and extract the embeddings are not part of this repository; the paper describes them in the sections "Data sources" and "Study area and data processing". Each path below is a field of `FixedConfig` in `lake_model/config.py`; the environment variable `LAKE_<FIELD>` (for example `LAKE_BASE_PATH`) overrides it.
 
-## Inputs
-
-Each input path is a field of `FixedConfig` in `lake_model/config.py`. The environment variable `LAKE_` plus the field name in capitals (for example `LAKE_BASE_PATH`) replaces the default.
-
-| Config field | Expected | Read by the code |
+| Field | Files | Columns read |
 |---|---|---|
-| `base_path` | A folder with `lake_metadata.csv` (one row per waterbody), one GLM file `lake_temp_preds_GLM_NLDAS_<state>.nc` for each of the 10 states in `states`, and `lake_temperature_observations.csv` (the raw observation records; only `analysis/` reads it). | `lake_metadata.csv`: `site_id`, `max_depth`, `driver_nldas_filepath`, and `driver_nldas_zipfile` if present. GLM files (NetCDF): `temp` with the dimensions depth, site and time, and `site_id`, `depth` (m), `time`. `analysis/` also reads `state` and `lake_name` of `lake_metadata.csv`. `lake_temperature_observations.csv`: `site_id`, `date`. |
-| `hydrolakes_path` | A CSV file with one row per waterbody. | `site_id`, `Hylak_id` and the 13 attributes `Lake_type`, `Lake_area`, `Shore_len`, `Shore_dev`, `Vol_total`, `Depth_avg`, `Dis_avg`, `Res_time`, `Elevation`, `Slope_100`, `Wshd_area`, `Pour_long`, `Pour_lat`. |
-| `observations_path` | A CSV file with one row per observed temperature (the observations that the main program uses). | `site_id`, `date`, `depth` (m), `temp`. |
-| `embedding_path` | A folder with `lake_embeddings_<year>.csv` for 2017 to 2021. | `site_id`, `dim00` to `dim63`. |
-| `nldas_path` | A folder with the daily weather files `NLDAS_x[<x>]_y[<y>].csv` in the subfolders `meteorological_inputs_NLDAS_1` and `meteorological_inputs_NLDAS_2`. | `time` or `date`, and `ShortWave`, `LongWave`, `AirTemp`, `RelHum`, `WindSpeed`, `Rain`, `Snow`. |
-| `output_path` | The run folder. The code writes it. | |
+| `base_path` | `lake_metadata.csv`; `lake_temp_preds_GLM_NLDAS_<state>.nc` for each of the 10 states; `lake_temperature_observations.csv` (raw records, read only by `analysis/`) | metadata: `site_id`, `max_depth`, `state`, `driver_nldas_filepath`, `driver_nldas_zipfile` (if present). GLM: `temp` (depth, site, time), `site_id`, `depth` (m), `time`. Raw records: `site_id`, `date`. |
+| `hydrolakes_path` | one CSV, one row per waterbody | `site_id`, `Hylak_id` and 13 attributes: `Lake_type`, `Lake_area`, `Shore_len`, `Shore_dev`, `Vol_total`, `Depth_avg`, `Dis_avg`, `Res_time`, `Elevation`, `Slope_100`, `Wshd_area`, `Pour_long`, `Pour_lat` |
+| `observations_path` | one CSV, one row per observed temperature | `site_id`, `date`, `depth` (m), `temp` |
+| `embedding_path` | `lake_embeddings_<year>.csv` for 2017 to 2021 | `site_id`, `dim00` to `dim63` |
+| `nldas_path` | `meteorological_inputs_NLDAS_1/` and `meteorological_inputs_NLDAS_2/` with the files `NLDAS_x[<x>]_y[<y>].csv` | `time` or `date`, `ShortWave`, `LongWave`, `AirTemp`, `RelHum`, `WindSpeed`, `Rain`, `Snow` |
+| `output_path` | the run folder, written by the code | |
 
-- The weather file of a waterbody is the one whose `x[..]_y[..]` part occurs in `driver_nldas_filepath`. Its subfolder is the one named by `NLDAS_1` or `NLDAS_2` in `driver_nldas_filepath` or `driver_nldas_zipfile` (`meteorological_inputs_NLDAS_1` if neither occurs; the code stops if both occur). A file that is missing there is looked for directly in `nldas_path`.
-- The code uses only observations, GLM days and prediction days in June to October (`analysis_months`) of 2017 to 2021. It uses the waterbodies that occur in the metadata file, the HydroLAKES file, these observations, each of the five embedding files and at least one GLM file.
-- All GLM files must use one depth grid: the depth values of each file must equal the first values of the longest grid among the files. Each observation is assigned to the nearest layer of this grid.
-- Each weather file must hold unique daily dates. A prediction needs the complete 30-day window that ends on its day: an observation date without a complete window is left out, and the code of the daily predictions (`lake_model/simulation/`) stops with an error at an incomplete window.
-- The code stops if a waterbody that it uses has no observation date with a complete weather window, no `Hylak_id` or no `max_depth`, or if there are fewer than 50 lake objects.
-- In each GLM file the `site_id` values and the dates must be unique, and a `units` attribute of `depth`, if present, must name meters. The code reads the first 47 depth layers (`max_n_depths`). GLM temperatures below -10 or above 50 are treated as missing. The code does not check the unit of a temperature; the figures label temperatures in °C.
-- The main program does not read `lake_temperature_observations.csv`. The notebook checks that this file exists before it starts the workflow.
-
-The code starts from these prepared files. The repository does not contain the steps that produce the files of `observations_path`, `hydrolakes_path` and `embedding_path`.
+- Observations, GLM days and predictions are limited to June to October of 2017 to 2021. A waterbody is used if it appears in the metadata, the HydroLAKES file, the observations, all five embedding files and at least one GLM file.
+- The weather file of a waterbody is `NLDAS_x[<x>]_y[<y>].csv` with the `x[..]_y[..]` part of `driver_nldas_filepath`. It is read from `meteorological_inputs_NLDAS_<k>/`, where `NLDAS_<k>` (1 or 2) occurs in `driver_nldas_filepath` or `driver_nldas_zipfile` (folder 1 if neither names one), or else directly from `nldas_path`; the notebook stops if either folder is missing. A sample needs the weather of the 30 days that end on its date, all present in the file; missing values within these days are filled forward, then backward. Observation and GLM dates without such a window are skipped, while the daily predictions of `lake_model.simulation.pipeline` stop with an error.
+- The first 47 depth layers of each GLM file are read (all of them if a file has fewer). The depths read must agree across the files within 1e-8; a shorter grid must match the first layers of the longest. GLM temperatures outside -10 to 50 °C are treated as missing.
+- Each observation is assigned to the nearest layer of the grid (the shallower one at a tie). The prepared observation file holds at most one temperature per waterbody, date and layer; if a layer received several, the code would keep the deepest. The export stops if the observations lie off the grid or give other numbers of profiles and observations than `protocol.json` (as when dates without a weather window were skipped).
+- `observations_filtered.csv` was prepared from `lake_temperature_observations.csv` of the data release: the observations of May to October 2017 to 2021 were assigned to the nearest layer of the depth grid of the GLM file of their state (the shallower one at a tie). The screening layers of a waterbody were the layers down to the layer of its deepest observation, and a waterbody needed at least five. A waterbody date was kept if at least 70% of these layers held an observation; the temperatures of one waterbody, date and layer were averaged, and each row gives the grid depth and the temperature rounded to two decimals.
 
 ## Running on Colab
 
-1. Upload `lake_model/`, `analysis/` and `requirements.txt` to the Google Drive folder `MyDrive/Model Code` (`PROJECT_DIR` in the notebook).
-2. Put the input files on Google Drive at the default paths of `lake_model/config.py`. The notebook lists these paths; [Inputs](#inputs) describes the files.
-3. Open `Colab_Run.ipynb` in Colab and select a GPU runtime (see [Software and hardware](#software-and-hardware)).
-4. Set `RUN_ID` in the code cell: eight digits (a date, YYYYMMDD), optionally followed by `_` and letters, digits or hyphens. The run folder is `MyDrive/Lake_Temperature_Models_Paper_<RUN_ID>`.
-5. Choose **Runtime > Run all**.
+1. Upload `lake_model/`, `analysis/` and `requirements.txt` to `MyDrive/Model Code` (`PROJECT_DIR` in the notebook).
+2. Put the input files at the paths of `lake_model/config.py`.
+3. Open `Colab_Run.ipynb`, select a GPU runtime and set `RUN_ID`: eight digits (YYYYMMDD), optionally followed by `_` and letters, digits or hyphens. To repeat the published results, select the G4 runtime and also set `END_MODULE = 6` (see [Reproducibility](#reproducibility)).
+4. Choose **Runtime > Run all**.
 
-The cell mounts Google Drive, installs the PyTorch build `TORCH_BUILD` and the packages of `requirements.txt`, and sets `LAKE_OUTPUT_PATH` to the run folder. It checks that this PyTorch build and the cuDNN version `CUDNN` are loaded, that a computation on the GPU gives the right result, that the packages load, that the input files are present and that `analysis.export` loads. It deletes the `table_*.csv` files and `paper_numbers.json` in the analysis folder, `MyDrive/Lake_Temperature_Analysis_<RUN_ID>`. It then starts the workflow, `python -m lake_model.experiment.workflow --start-at <START_MODULE>` (see [Workflow](#workflow)), and, after it, the export, `python -m analysis.export` (see [Analysis](#analysis)). `START_MODULE` is set in the code cell; its default 1 runs all modules (see [Progress, resuming and re-running](#progress-resuming-and-re-running)). The cell shows the output of the workflow and of the export. The workflow prints the run time of each finished command and, at its end, the total run time. At its end the cell prints `The workflow and the export completed.` and the two folders.
+The cell installs PyTorch `2.11.0+cu128` and the packages of `requirements.txt`; checks the PyTorch and cuDNN versions, the GPU, the input files and the imports; and runs the workflow into the run folder `MyDrive/Lake_Temperature_Models_Paper_<RUN_ID>`. Once all seven modules are finished, it runs the export into a new folder on the local disk of the runtime and then replaces `table_*.csv` and `paper_numbers.json` in the analysis folder `MyDrive/Lake_Temperature_Analysis_<RUN_ID>` with its files; until then, the analysis folder keeps the earlier export. The cell stops at the start if the analysis folder holds any other file.
 
-### Software and hardware
+Elsewhere, install PyTorch `2.11.0+cu128` (`pip install torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128`) and the packages of `requirements.txt`, set `LAKE_OUTPUT_PATH` and the input paths, and run from the repository folder:
 
-`requirements.txt` gives the exact version of each Python package that it lists. PyTorch is not in that file. The notebook installs the PyTorch build `2.11.0+cu128` (`TORCH_BUILD` in the code cell), which uses CUDA 12.8 and cuDNN 9.19. The cell stops if another PyTorch build or another cuDNN version is loaded. Before the workflow starts, the cell prints the GPU model and the versions of PyTorch, CUDA and cuDNN (it prints cuDNN 9.19 as `91900`).
+```
+python -m lake_model.experiment.workflow [--start-at N] [--end-at M]
+python -m analysis.export RUN --out OUT
+```
 
-At each start, the workflow writes these versions and the GPU model to `logs/environment-<time>.json` in the run folder.
-
-With the versions above and Python 3.13.15 on the Colab GPU runtime G4 (GPU `NVIDIA RTX PRO 6000 Blackwell Server Edition`), a run gives the results reported in the paper.
-
-Results may differ with other software or hardware configurations.
+`--start-at` and `--end-at` work like `START_MODULE` and `END_MODULE` (the modules before `--start-at` must be finished), but without `--start-at` the modules run again from module 1 (saved models and search trials are reused; once module 7 has started, see the run records below), and the export has to be started separately.
 
 ## Workflow
 
-The workflow runs six modules with 12 commands (`STAGES` in `lake_model/experiment/workflow.py`). Each command runs as `python -m <command>` in its own process. Its output goes to the console and to a file in `logs/`. The workflow stops at the first command that fails.
-
-The table below uses terms that [Lake roles and metrics](#lake-roles-and-metrics) describes: the roles, the tuning subset of R, the folds of R and the lake-weighted RMSE.
+`STAGES` in `lake_model/experiment/workflow.py` lists 16 commands in seven modules. Each command runs as `python -m <command>` in its own process; its output is printed and saved under `logs/` in the run folder. The workflow stops at the first command that fails.
 
 | Module | Command | What it does |
 |---|---|---|
-| 1 | `lake_model.experiment.run prepare` | Reads the inputs, builds the observation samples, assigns the roles and writes `protocol.json`. |
-| 1 | `lake_model.experiment.run search` | Searches the hyperparameters of each of the 4 encoders (layer sizes, dropout rate, batch size and optimizer settings) with the Optuna library on the tuning subset of R. Each search has 50 trials; a trial trains and scores one setting. |
-| 2 | `lake_model.experiment.run oof` | For each of 5 folds of R, trains the 4 models without that fold (20 fits). `oof` stands for out-of-fold. |
-| 2 | `lake_model.experiment.run final` | Trains the 4 final models on all of R at the GLM sampling rate 10% (4 fits). |
-| 3 | `lake_model.experiment.run select` | Predicts each fold with the models trained without it, sets the weights of 6 ensemble candidates (equal weights, or weights computed from these predictions), and selects the candidate with the lowest lake-weighted RMSE on S. |
-| 3 | `lake_model.experiment.run sampling` | Trains the 4 final models at the GLM sampling rates 0, 1, 5, 25 and 50% (20 fits). The models at 10% are those of `final`. |
-| 4 | `lake_model.experiment.run evaluate` | Predicts C and T with the final models and the selected ensemble. Calibrates the prediction intervals on C and applies them to T. Adds the GLM temperature to the T observations. Draws the model-comparison figures. Predicts S and T with the models of all six sampling rates. |
-| 5 | `lake_model.interpretability.analysis` | Computes the correlations among the 84 inputs and the SHAP values of 8 groups of inputs for the 4 final models on T. |
+| 1 | `lake_model.experiment.run prepare` | Builds the samples, assigns the roles and writes `protocol.json`. |
+| 1 | `lake_model.experiment.run search` | Searches the hyperparameters of each encoder with Optuna on the tuning subset: 50 completed trials over the layer sizes, dropout, batch size, learning rate, weight decay and gradient-clipping norm. |
+| 2 | `lake_model.experiment.run oof` | Trains the four models on R without each of the five folds (20 fits). |
+| 2 | `lake_model.experiment.run final` | Trains the four final models on R at the GLM sampling rate 10% (4 fits). |
+| 3 | `lake_model.experiment.run select` | Predicts each fold with the models fitted without it, sets the weights of six ensemble candidates (equal weights or weights fitted to these predictions) and selects the one with the lowest lake-weighted RMSE on S. |
+| 3 | `lake_model.experiment.run sampling` | Trains the four final models at the rates 0, 1, 5, 25 and 50% (20 fits). |
+| 4 | `lake_model.experiment.run evaluate` | Predicts C and T, calibrates the prediction intervals on C and applies them to T, adds the GLM temperatures to T, draws the model-comparison figures, and predicts S and T at all six rates. |
+| 5 | `lake_model.interpretability.analysis` | Correlations among the 84 inputs and SHAP values of 8 input groups for the four final models on T. |
 | 5 | `lake_model.interpretability.plotting` | Combines the SHAP values with the ensemble weights and draws the correlation and SHAP figures. |
 | 6 | `lake_model.simulation.pipeline` | Predicts every waterbody on every day of June to October, 2017 to 2021, with prediction intervals. |
-| 6 | `lake_model.simulation.plotting` | Draws the figures of these predictions and of the prediction intervals. |
-| 6 | `lake_model.visualization.study_area` | Draws the study-area map and the two histograms of lake attributes. |
+| 6 | `lake_model.simulation.plotting` | Draws the figures of these predictions and intervals. |
+| 6 | `lake_model.visualization.study_area` | Draws the study-area map and the two histograms. |
+| 7 | `lake_model.sensitivity.groupings` | SHAP values of the four final models on T under three groupings: the 8 groups again, these groups merged where inputs of different groups have \|r\| >= 0.7, and one group per input source. |
+| 7 | `lake_model.sensitivity.embedding with_embedding` | Trains the four final models again (4 fits). |
+| 7 | `lake_model.sensitivity.embedding without_embedding` | Trains them with the standardized embedding (called normalized in the code) set to zero in pretraining, fine-tuning, early stopping and prediction (4 fits); everything else as in `final`. |
+| 7 | `lake_model.sensitivity.embedding predict` | Predicts S and T with both sets of models and combines them with the weights of the selected ensemble. |
 
-## Progress, resuming and re-running
+## Resuming
 
-**Status file.** `workflow_status.json` in the run folder lists the finished commands under `completed`. The list always holds the first commands of the 12, in workflow order, with none left out. Each command updates the file itself. At its start it requires that all commands before it are listed, and it takes itself and all later commands off the list. It is added when it ends without an error. The status file records only which commands finished. The check at the start of a command reads only this list; it does not look at the output files of the listed commands.
-
-**Run folders.** The workflow and each command accept a folder that does not exist, is empty or holds only hidden files, and a folder with a `workflow_status.json`. They refuse a folder that holds other files but no status file. Use another `RUN_ID` in that case.
-
-**One RUN_ID.** Use one `RUN_ID` for one unchanged set of input files and one unchanged copy of the code. The code compares the settings, the roles, the depth grid and two sample counts with those stored in `protocol.json` and stops if they differ. These comparisons do not catch every change, for example another value of an observed temperature. After any change of the inputs or the code, use another `RUN_ID`.
-
-**One runtime.** Use only one Colab runtime per run folder at a time. The code does not lock the folder.
-
-**After an interruption or a failed command.** Restart the runtime, keep `RUN_ID` and choose Run all again. With `START_MODULE = 1` all commands run again from the first module:
-
-- A model file `model_<encoder>.pth` that exists is loaded, checked and reused. A fit without this file is trained from its start. If a saved model does not hold the hyperparameters of the search result, the command stops and names the file. It does not overwrite the model.
-- A search keeps its finished trials in `search/<encoder>/study.log` and continues to 50. A continued search is seeded with the seed plus the number of stored trials, so its remaining trials can differ from those of an uninterrupted search. To run the interrupted search without a continuation, delete its folder `search/<encoder>/` (the one without `best_params.json`) before Run all; that search then starts at its first trial.
-- `prepare` computes the roles again and compares them with the stored ones. Selection, evaluation, SHAP values, daily predictions and figures are computed again.
-
-**`START_MODULE`.** To skip finished modules after an interruption, set `START_MODULE` in the code cell to the module that was interrupted (the output shows `Module N/6`). `START_MODULE = N` skips the modules before N and runs modules N to 6. If a command of a module before N is not listed in `workflow_status.json`, the first command of module N stops with an error that names the first command that is not listed.
-
-**Single commands.** A command can also be run by itself from the repository folder, with `LAKE_OUTPUT_PATH` set to the run folder, for example `python -m lake_model.experiment.run evaluate`. This computes that command again and takes the later commands off the list, so they have to be run again. No log file is written. To draw figures again in a finished run, do not run a command. Call the plotting functions from Python in the repository folder; they leave the status file as it is:
-
-```python
-import os
-os.environ['LAKE_OUTPUT_PATH'] = '/path/to/run_folder'
-
-from lake_model.visualization import study_area
-from lake_model.interpretability import plotting as interpretation_figures
-from lake_model.simulation import plotting as prediction_figures
-
-study_area.main()              # figures/01_study_area
-interpretation_figures.main()  # figures/03_interpretability
-prediction_figures.main()      # figures/04_temperature_products, figures/05_prediction_intervals
-```
-
-These functions read saved files of the run folder. Besides the figures they write `shap_analysis/ensemble_grouped_shap.csv`, `figures/04_temperature_products/representative_profile_selection.csv` and `performance_tables/interval_case_selection.csv` again. The figures of `02_model_comparison` have no such function: the `evaluate` command draws them from the predictions it computes.
-
-## Lake roles and metrics
-
-`prepare` gives every lake object one of four roles: R for model development, S for the selection of the ensemble, C for the calibration of the prediction intervals, T for the final evaluation. All waterbodies of a lake object get the same role. S, C and T each hold 10% of the lake objects, spread over three classes of maximum depth (below 10 m, 10 to below 20 m, 20 m and more); the rest is R.
-
-Inside R, 20% of the lake objects form the tuning subset, which the hyperparameter search uses (split into a training part and a validation part). The other lake objects of R are divided into 5 folds. The roles are stored in `protocol.json` and in `selection/site_roles.csv` (columns `role`, `tuning_role`, `fold`).
-
-The code uses two RMSE values (`error_summary` in `lake_model/evaluation/metrics.py`). An observation is one observed temperature of a waterbody on one date at one depth layer.
-
-- *Pooled RMSE* (`rmse`; `pooled_rmse` in `selection/selection_scores.csv`): the square root of the mean squared error over all observations. Every observation has the same weight.
-- *Lake-weighted RMSE* (`lake_weighted_rmse`; `object_weighted_rmse` in `selection/selection_scores.csv`): the mean squared error is computed for each lake object, these values are averaged, and the square root is taken. Every lake object has the same weight.
+- `workflow_status.json` in the run folder lists the finished commands, always the first ones in workflow order. A command requires that all earlier commands are listed, takes itself and the later ones off the list when it starts, and adds itself when it ends without an error.
+- After an interruption, restart the runtime and choose **Run all** with the same `RUN_ID`. Saved models (`model_<encoder>.pth`) are checked and reused, and an interrupted search continues from its stored trials; everything else is computed again. A continued search can draw other trials than an uninterrupted one. To start an interrupted search again from its first trial, delete its folder `search/<encoder>/` before resuming; once module 1 is finished, use a new run folder instead.
+- `START_MODULE = N` skips modules 1 to N-1, which must be finished (the cell stops otherwise), and `END_MODULE = M` stops after module M. On a finished run, **Run all** with `START_MODULE = 1` runs only the export. If modules 1 to 6 are finished and module 7 is not, the cell stops with `START_MODULE = 1`, so that modules 1 to 6 are not computed again: set `START_MODULE = 7` and `END_MODULE = 7`, or set `START_MODULE` to the first module to run again.
+- The first start of modules 1 to 6 writes `run_record.json` into the run folder: the GPU, the CUDA, cuDNN and package versions, and SHA-256 checksums of the code in `lake_model/` and of the observation, HydroLAKES, metadata and embedding files. Every command stops if its start differs from the record, or if the record is missing although its commands have run. Module 7 keeps its own record in `sensitivity/run_record.json`, so it can run on another GPU than modules 1 to 6, but it needs their code and inputs; its record also keeps checksums of the 17 results of modules 1 to 6 that it reads (`RESULTS` in `lake_model/experiment/workflow.py`), and module 7 and the export stop if they change. Once module 7 has started, a start before module 7 has to end at module 6; if that changes one of these results, delete `sensitivity/` and run module 7 again.
+- Use one runtime per run folder at a time. The GLM, weather and raw observation files are not checksummed; the code stops if the settings, roles, sample counts or depth grid differ from `protocol.json`.
+- A run folder whose `workflow_status.json` does not list the 16 commands of this version was written by another version of the code; the notebook, the workflow and the export stop without changing it.
+- A single command can be run by itself, for example `python -m lake_model.experiment.run evaluate` with `LAKE_OUTPUT_PATH` set; the later commands then have to run again. Such a command checks and writes the records as in the workflow. To redraw figures without changing the status, call `main()` of `lake_model.visualization.study_area`, `lake_model.interpretability.plotting` or `lake_model.simulation.plotting` from Python.
 
 ## Outputs
 
-The run folder holds the entries below. In the last column, `prepare` to `evaluate` stand for `lake_model.experiment.run <name>`, and the other names for `lake_model.<name>`. The tables of the paper are not in the run folder: `analysis.export` writes them to the analysis folder (see [Analysis](#analysis)).
-
-| Entry | Content | Written by |
+| Entry in the run folder | Content | Written by |
 |---|---|---|
-| `workflow_status.json` | The list of finished commands. | the workflow and every command |
-| `protocol.json` | Settings, depth grid, two sample counts, and the role, tuning role and fold of every waterbody. | `prepare` |
-| `logs/` | One log file for each run of a command by the workflow (`<time>-<command>.log`, for example `<time>-lake_model_experiment_run-prepare.log`), and one `environment-<time>.json` for each start of the workflow (versions of Python, the packages, CUDA and cuDNN; GPU and CPU model). Every start adds files; none is overwritten. | the workflow |
-| `search/<encoder>/` | `study.log` (Optuna journal), `trials.csv` and `best_params.json` (the hyperparameters used by all fits). | `search` |
-| `model_<encoder>.pth` | The four final models (GLM sampling rate 10%). | `final` |
-| `fit_objects.csv`, `histories/<encoder>/` | The lake objects of the final fit by use (`fit_role`: `gradient_objects` for training, `early_stop_objects` for early stopping), and the loss of each epoch (`pretrain_history.csv`, `finetune_history.csv`). | `final`; `sampling` writes `fit_objects.csv` again |
-| `selection/site_roles.csv` | The role table, one row per waterbody. | `prepare` |
-| `selection/fold_<1-5>/` | The models, `fit_objects.csv` and `histories/` of each fold. Here `fit_objects.csv` also lists the left-out lake objects (`heldout_objects`). | `oof` |
-| `selection/*.csv` (other files) | `oof_predictions.csv` (predictions for the left-out folds), `weights_<candidate>.csv` for the 6 candidates, `weight_support.csv`, `fold_weights.csv`, `selection_scores.csv`, `selection_predictions.csv` (predictions on S). | `select` |
-| `ensemble_results/ensemble_model.pth` | The selected ensemble: its name and its weights (47 depth layers x 4 encoders), the weights of all candidates, the selection scores, the depth grid and the ranges of the training inputs. | `select` |
-| `sampling/rate_<nnn>/` | The models, `fit_objects.csv` and `histories/` at the rates 0, 1, 5, 25 and 50% (`rate_000`, `rate_001`, `rate_005`, `rate_025`, `rate_050`). `rate_000` has no `pretrain_history.csv`. | `sampling` |
-| `sampling/predictions_<S or T>_<nnn>.csv` | Predictions of the four encoders and the ensemble on S and on T at each of the six rates (`<nnn>` is the rate in percent: `000`, `001`, `005`, `010`, `025`, `050`). | `evaluate` |
-| `performance_tables/` | `test_predictions.csv` (T), `validation_predictions.csv` (C), `glm_matched_predictions.csv` (T with the GLM temperature), `prediction_intervals.csv`, `prediction_interval_calibration.csv`. | `evaluate` |
-| `performance_tables/interval_case_selection.csv` | The cases shown in the prediction-interval figures. | `simulation.plotting` |
-| `shap_analysis/` | `correlation_features.csv`, `correlation_static.csv`, `correlation_met.csv`, `shap_grouped_samples_<encoder>.npz`. | `interpretability.analysis` |
-| `shap_analysis/ensemble_grouped_shap.csv` | Mean absolute SHAP value of the ensemble by group and depth. | `interpretability.plotting` |
-| `simulation/` | `simulation_results.csv` (one row per waterbody and day: prediction, lower and upper bound at each depth layer), `daily_mean.csv`, `monthly_spatial.csv`, `site_metadata.csv`, `depth_grid.npy`. | `simulation.pipeline` |
-| `figures/` | Five subfolders with the figures (see [Figures](#figures)), and `04_temperature_products/representative_profile_selection.csv`. | `evaluate`, `interpretability.plotting`, `simulation.plotting`, `visualization.study_area` |
-
-`max_depth` in `selection/site_roles.csv` is the value of `lake_metadata.csv`. `max_depth` in `simulation/site_metadata.csv` and `simulation/simulation_results.csv` is the deepest observed depth of the waterbody, taken from the observations that the code uses (June to October of 2017 to 2021); `simulation_results.csv` is empty below it.
+| `workflow_status.json`, `run_record.json`, `logs/` | The commands of the workflow and the finished ones; the GPU, versions and checksums of the first start; one log `<time>-<command>.log` per run of a command and one `environment-<time>.json` (versions and hardware) per start. | the workflow |
+| `protocol.json`, `selection/site_roles.csv` | Settings, depth grid, sample counts and the role, tuning role and fold of every waterbody. | `prepare` |
+| `search/<encoder>/` | `study.log` (Optuna journal), `trials.csv`, `best_params.json`. | `search` |
+| `model_<encoder>.pth`, `fit_objects.csv`, `histories/` | The four final models, the lake objects of the fit and the loss per epoch. | `final` |
+| `selection/fold_<k>/` | Models, `fit_objects.csv` and `histories/` of each fold. | `oof` |
+| `selection/*.csv` except `site_roles.csv`, `ensemble_results/ensemble_model.pth` | Out-of-fold predictions (`oof_predictions.csv`); the lake objects, observations and shrinkage behind the weights of each depth layer (`weight_support.csv`); the weights of the six candidates (`weights_<candidate>.csv`); the S predictions and the scores of the four encoders and six candidates (`selection_predictions.csv`, `selection_scores.csv`); the weights refitted without each fold (`fold_weights.csv`); and the selected ensemble. | `select` |
+| `sampling/rate_<nnn>/` | Models of the rates 0, 1, 5, 25 and 50%. | `sampling` |
+| `sampling/predictions_<S or T>_<nnn>.csv` | Predictions of the encoders and the ensemble on S and T at each rate. | `evaluate` |
+| `performance_tables/` | Predictions on T and C, T with GLM temperatures, prediction intervals and their calibration; `interval_case_selection.csv` is written by `simulation.plotting`. | `evaluate` |
+| `shap_analysis/` | Input correlations, SHAP values per encoder and `ensemble_grouped_shap.csv`. | `interpretability` |
+| `simulation/` | Daily predictions with intervals (`simulation_results.csv`), regional and monthly means, waterbody attributes, depth grid. | `simulation.pipeline` |
+| `figures/` | The figures (see below), and `04_temperature_products/representative_profile_selection.csv` (the waterbodies of Figure 7), which the export reads. | modules 4 to 6 |
+| `sensitivity/` | `shap/` (a folder of SHAP values per grouping, `ensemble_grouped_shap_<grouping>.csv`, `groupings.json`, `checks.csv`), `with_embedding/` and `without_embedding/` (models, `fit_objects.csv`, `histories/`), `predictions_<S or T>_<fit>.csv`, `run_record.json`. | module 7 |
 
 ## Figures
 
-The main program writes the 28 panels below under `figures/`, each as `.png` and `.pdf`. Figures 2 and 3 of the paper are diagrams and are not written by the code. `visualization.study_area` writes `01_study_area`, `evaluate` writes `02_model_comparison`, `interpretability.plotting` writes `03_interpretability`, and `simulation.plotting` writes `04_temperature_products` and `05_prediction_intervals`.
+Every figure is written as `.png` and `.pdf` under `figures/`. Figures 2 and 3 of the paper are diagrams and are not produced by the code.
 
-| Output file (without extension) | Paper figure |
+| File (without extension) | Paper figure |
 |---|---|
-| `01_study_area/study_area_map` | Figure 1a |
-| `01_study_area/lake_average_depth_distribution` | Figure 1b |
-| `01_study_area/lake_area_distribution` | Figure 1c |
-| `02_model_comparison/sample_distribution` | Figure 4a |
-| `02_model_comparison/ensemble_weights` | Figure 4b |
-| `02_model_comparison/depth_rmse` | Figure 4c |
-| `02_model_comparison/scatter_latitude` | Figure S1a |
-| `02_model_comparison/scatter_depth_avg` | Figure S1b |
-| `02_model_comparison/scatter_lake_area` | Figure S1c |
-| `02_model_comparison/scatter_elevation` | Figure S1d |
-| `02_model_comparison/scatter_vol_total` | Figure S1e |
-| `02_model_comparison/scatter_res_time` | Figure S1f |
-| `03_interpretability/correlation_met` | Figure S2a |
-| `03_interpretability/correlation_static` | Figure S2b |
+| `01_study_area/study_area_map`, `lake_average_depth_distribution`, `lake_area_distribution` | Figure 1a, 1b, 1c |
+| `02_model_comparison/sample_distribution`, `ensemble_weights`, `depth_rmse` | Figure 4a, 4b, 4c |
 | `03_interpretability/ensemble_grouped_shap_heatmap` | Figure 5 |
 | `04_temperature_products/thermal_stratification_heatmap` | Figure 6 |
-| `04_temperature_products/lake_profile_<D>m_<site_id>`, depth class up to 5 m | Figure 7a |
-| `04_temperature_products/lake_profile_<D>m_<site_id>`, depth class above 5 to 15 m | Figure 7b |
-| `04_temperature_products/lake_profile_<D>m_<site_id>`, depth class above 15 to 30 m | Figure 7c |
-| `04_temperature_products/lake_profile_<D>m_<site_id>`, depth class above 30 m | Figure 7d |
-| `04_temperature_products/spatial_july_0m_n_sites<N>` | Figure 8a |
-| `04_temperature_products/spatial_july_5m_n_sites<N>` | Figure 8b |
-| `04_temperature_products/spatial_july_10m_n_sites<N>` | Figure 8c |
-| `04_temperature_products/spatial_july_20m_n_sites<N>` | Figure 8d |
-| `05_prediction_intervals/prediction_interval_<site_id>_<year>_<d>m`, depth band below 5 m | Figure 9a |
-| `05_prediction_intervals/prediction_interval_<site_id>_<year>_<d>m`, depth band 5 to below 10 m | Figure 9b |
-| `05_prediction_intervals/prediction_interval_<site_id>_<year>_<d>m`, depth band 10 to below 20 m | Figure 9c |
-| `05_prediction_intervals/prediction_interval_<site_id>_<year>_<d>m`, depth band 20 m and more | Figure 9d |
+| `04_temperature_products/lake_profile_<D>m_<site_id>` (one per class of maximum observed depth: up to 5 m, above 5 to 15 m, above 15 to 30 m, above 30 m) | Figure 7a-d |
+| `04_temperature_products/spatial_july_<0, 5, 10, 20>m_n_sites<N>` | Figure 8a-d |
+| `05_prediction_intervals/prediction_interval_<site_id>_<year>_<d>m` (one per depth band of the observations: 0 to below 5 m, 5 to below 10 m, 10 to below 20 m, 20 m and more) | Figure 9a-d |
+| `02_model_comparison/scatter_latitude`, `scatter_depth_avg`, `scatter_lake_area`, `scatter_elevation`, `scatter_vol_total`, `scatter_res_time` | Figure S1a-f |
+| `03_interpretability/correlation_met`, `correlation_static` | Figure S2a, S2b |
 
-The names of the last twelve panels depend on the run:
+The profile of Figure 7 is the waterbody nearest the median maximum observed depth of its class (ties go to the first site ID in string order); the case of Figure 9 is the waterbody, year and depth with the most T observations in its band. `<N>` is the number of waterbodies with a prediction at that depth.
 
-- `lake_profile`: one waterbody per class of deepest observed depth, the one closest to the median of its class (ties by ascending `site_id`). `<D>` is its deepest observed depth.
-- `spatial_july`: `<N>` is the number of waterbodies with a prediction at that depth.
-- `prediction_interval`: for each depth band, the waterbody, year and depth `<d>` with the most observations in T (ties by ascending `site_id`, year and depth).
-
-A panel is written only if its depth class, depth or depth band has data.
-
-## Analysis
-
-Run from the repository folder:
+## Tables and numbers
 
 ```
-python -m analysis.export RUN --out OUT [--base DIR] [--observations FILE]
+python -m analysis.export RUN --out OUT [--base DIR] [--observations FILE] [--hydrolakes FILE]
 ```
 
-- `RUN` is the run folder. If it holds a `workflow_status.json`, the file must list all 12 commands.
-- `--out OUT` is the analysis folder. It must not exist or must be empty.
-- `--base` is the folder with `lake_metadata.csv` and `lake_temperature_observations.csv`. The default is `base_path` of the config.
-- `--observations` is the observation file. The default is `observations_path` of the config.
+`RUN` is a finished run folder (its `workflow_status.json` lists all 16 commands as finished), and `OUT` a new or empty folder outside it; the other options default to the paths of `lake_model/config.py`, and the export stops if `run_record.json` or `sensitivity/run_record.json` is missing, or if the code in `lake_model/`, the observation, HydroLAKES or metadata file, or one of the 17 results of modules 1 to 6 differs from its checksum there. The export reads the run files listed in `analysis/common.py` and writes only into `OUT`: the tables as CSV files with every number rounded as printed (row labels, row order, headers and number formats can differ from the paper; some tables add rows or columns, such as counts, and Table S3(b) prints the unfitted layers 38 to 70 m as one row), and `paper_numbers.json`. Confidence intervals are 90% intervals from 10,000 bootstrap replicates of the lake objects; paired differences use the same replicates. The brackets of `table_ensemble_weights.csv` are not intervals but the smallest and largest value of each weight over the five refits of the weights, each without one fold. Table S3(b) is written only if the weights of the selected ensemble are fitted by layer (inverse-MSE, as in the paper, depth-wise or shrunk depth-wise); otherwise the export prints a note.
 
-The export reads the files of the run folder that are listed in `RUN_FILES` of `analysis/common.py`. It writes only into `OUT`:
+| File | Paper table |
+|---|---|
+| `table_1.csv`, `table_2.csv`, `table_3.csv` | Tables 1, 2 and 3 |
+| `table_S1.csv`, `table_states.csv` | Table S1(a), S1(b) |
+| `table_S2.csv` | Table S2 |
+| `table_selection_scores.csv`, `table_S3.csv` | Table S3(a): RMSE on S, and weight ranges |
+| `table_ensemble_weights.csv` | Table S3(b) |
+| `table_S4.csv` | Table S4 |
+| `table_S5.csv`, `table_pretraining_effect.csv` | Table S5(a)-(d), S5(e) |
+| `table_S6.csv`, `table_interval_coverage.csv` | Table S6(a)-(b), S6(c) |
+| `table_S7.csv`, `table_S8.csv` | Tables S7 and S8 |
+| `table_shap_shares.csv` (groups of Table 1, profiles and waterbodies), `table_shap_groupings.csv` (merged groups, input types) | Table S9 |
+| `table_embedding_ablation.csv` | Table S10 |
+| `table_search_space.csv` | Table S11 |
 
-- 12 CSV tables: `table_1.csv`, `table_2.csv`, `table_3.csv` and `table_S1.csv` to `table_S8.csv` (the tables of the paper and its supplement with these numbers), and `table_highest_rmse_profiles.csv` (the 10 profiles of T with the highest RMSE of the selected ensemble; a profile is one waterbody on one date). Every cell is text: a number is written in its rounded, printed form. A number that is not defined, for example a percentage of zero observations, is written as `NA`.
-- `paper_numbers.json`: the numbers of the paper, as a list sorted by `id`. Each entry has 11 fields. `id`, `value`, `decimals`, `unit` and `text` (the printed form) give the number. A number that is not defined has the `value` `null` and the `text` `NA`. `sample` (the data it refers to), `stat_unit` (what is counted or averaged) and `n` (the counts behind it) give its basis. `rule` (how it is computed), `inputs` (the files it is computed from) and `script` (the analysis script) give its origin. To find a number of the paper, take the script of its section from the `analysis/` table in [Repository layout](#repository-layout) and look at the entries with that `script`.
+`paper_numbers.json` holds, sorted by `id`, the numbers quoted in the text and the numbers in the cells of the tables. Each entry gives the value, its printed `text` and `decimals`, the `unit`, the `sample` and `stat_unit` it refers to, the counts `n` behind it, the `rule` of its computation, its `inputs` and the `script` of `analysis/` that writes it. An undefined number has the value `null` and the text `NA`; a value that is a list (for example the order of the predictors) has the text `null`. The text of the paper sometimes rounds these numbers further.
 
-The export writes `paper_numbers.json` last. If it stops before that, the tables written so far stay in `OUT`; empty `OUT` before running the command again. At its end the export prints how many tables and numbers it wrote and, if there are any, the ids of the numbers that are not defined.
+## Reproducibility
 
-The notebook runs the export after the workflow and writes to the analysis folder `MyDrive/Lake_Temperature_Analysis_<RUN_ID>`. Before it starts the workflow, it deletes the `table_*.csv` files and `paper_numbers.json` in that folder. Any other file in that folder makes the export stop. If only the export stops, correct the cause, set `START_MODULE = 6` and choose Run all: module 6 runs again and then the export.
+The notebook pins PyTorch `2.11.0+cu128` (CUDA 12.8, cuDNN 9.19), and `requirements.txt` pins the other packages; each start records the versions and the GPU in `logs/environment-<time>.json`. The results of the paper were obtained on Google Colab: modules 1 to 6 with Python 3.13.15 on an NVIDIA RTX PRO 6000 Blackwell Server Edition (runtime G4), and module 7 with Python 3.13.16 on an NVIDIA L4. To repeat this split, run with `END_MODULE = 6` on G4, then switch to an L4 runtime and run with `START_MODULE = 7` and `END_MODULE = 7`. Module 7 must run on one GPU: if it has already started on another GPU, delete `sensitivity/` in the run folder before running it again. Other GPUs or software versions can give slightly different numbers. The seeds are fixed and training sets cuDNN to deterministic algorithms, but `torch.use_deterministic_algorithms` is not enabled (the published results were computed without it), so repeated runs on the same GPU and versions are not guaranteed to give identical numbers.
 
 ## License
 

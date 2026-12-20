@@ -1,4 +1,4 @@
-"""Correlation heatmaps and the grouped SHAP heatmap of the selected ensemble."""
+"""Ensemble grouped SHAP values (shap_analysis/ensemble_grouped_shap.csv), and the correlation and SHAP heatmaps."""
 
 import numpy as np
 import pandas as pd
@@ -50,23 +50,28 @@ IMPORTANCE_CMAP = LinearSegmentedColormap.from_list(
 
 
 class SHAPVisualizer:
-    """Plot the correlation heatmaps and the ensemble grouped SHAP heatmap."""
+    """Weight the grouped SHAP values of the encoders by the ensemble weights; write the table and plot the heatmaps."""
 
-    def __init__(self, shap_dir: Path, weights, output_dir: Path):
+    def __init__(self, shap_dir: Path, weights, output_dir: Path, group_names=GROUP_NAMES):
+        """weights: ensemble weights [47 depths, encoders]; output_dir: folder of the figures.
+
+        group_names: the groups of the SHAP values in shap_dir, in their order; the SHAP heatmap needs GROUP_NAMES.
+        """
         self.shap_dir = shap_dir
         # [11 SHAP depths, encoders]
         self.weights = np.asarray(weights, dtype=float)[DEPTH_INDICES]
         self.output_dir = output_dir
+        self.group_names = list(group_names)
         self.samples = {}
 
     def load_data(self):
-        """Load the per-sample grouped SHAP values of the four base models."""
+        """Load the per-sample grouped SHAP values of the four encoders; all must hold the same T samples."""
         print_banner("Loading SHAP Data")
         for enc in ENCODER_TYPES:
             with np.load(self.shap_dir / f'shap_grouped_samples_{enc}.npz', allow_pickle=False) as saved:
                 samples = self.samples[enc] = dict(saved)
             first = self.samples[ENCODER_TYPES[0]]
-            shape = (len(first['test_indices']), len(GROUP_NAMES), len(DEPTH_INDICES))
+            shape = (len(first['test_indices']), len(self.group_names), len(DEPTH_INDICES))
             aligned = all(np.array_equal(samples[key], first[key]) for key in ('test_indices', 'test_mask', 'site_ids'))
             if not aligned or samples['values'].shape != shape or not np.isfinite(samples['values']).all():
                 raise ValueError(f"shap_grouped_samples_{enc}.npz needs finite values of shape {shape} "
@@ -74,7 +79,7 @@ class SHAPVisualizer:
             print(f"  {enc.upper()}: loaded {samples['values'].shape}")
 
     def compute_ensemble_grouped_shap(self):
-        """Mean |ensemble grouped SHAP| over each depth's valid test samples.
+        """Return the mean |ensemble grouped SHAP| [groups, 11 depths] over the T samples observed at each depth.
 
         FixedWeightPredictor is linear without bias, so a sample's ensemble
         attribution at depth d is sum_m w[d, m] * SHAP_m.
@@ -83,7 +88,7 @@ class SHAPVisualizer:
         stack = np.stack([self.samples[enc]['values'] for enc in ENCODER_TYPES])
         combined = np.einsum('dm,mnfd->nfd', self.weights, stack)
         importance = masked_mean_abs(combined, self.samples[ENCODER_TYPES[0]]['test_mask'])
-        df = pd.DataFrame(importance, index=GROUP_NAMES, columns=DEPTH_LABELS)
+        df = pd.DataFrame(importance, index=self.group_names, columns=DEPTH_LABELS)
         print(f"  Ensemble grouped SHAP computed: {df.shape}")
         return df
 
@@ -193,5 +198,5 @@ def main():
 
 
 if __name__ == "__main__":
-    with step(Config().fixed.output_path):
+    with step(Config()):
         main()

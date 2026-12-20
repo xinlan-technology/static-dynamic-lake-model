@@ -1,4 +1,4 @@
-"""Compute the performance figure inputs and save the evaluation tables."""
+"""Compute the inputs of the performance figures and the prediction intervals, and save the evaluation tables."""
 
 from dataclasses import dataclass
 
@@ -39,7 +39,7 @@ class PerformanceEvaluator:
         self.validation_predictions_df = inference_artifacts.validation_predictions_df
 
     def compute_metrics(self):
-        """Compute depth-level RMSE of the plotted predictors and site-level RMSE."""
+        """Compute the pooled RMSE on T by depth of each predictor, and the ensemble RMSE of each T waterbody."""
         print_banner('Computing Metrics')
 
         self.rmse_by_depth = {}
@@ -67,7 +67,7 @@ class PerformanceEvaluator:
         )
 
     def compute_prediction_intervals(self):
-        """Calibrate validation-based intervals and evaluate them on test."""
+        """Calibrate the prediction intervals on C and apply them to T."""
         print_banner('Computing Empirically Calibrated Prediction Intervals')
         interval_artifacts = create_prediction_interval_tables(
             self.validation_predictions_df,
@@ -98,7 +98,7 @@ class PerformanceEvaluator:
             print(f"Saved: {output_dir / filename}")
 
     def get_figure_artifacts(self):
-        """Return the evaluated values consumed by the plotting module."""
+        """Return the inputs of PerformancePlotter."""
         return EvaluationArtifacts(
             depth_grid=self.depth_grid,
             sample_counts=self.sample_counts,
@@ -110,7 +110,7 @@ class PerformanceEvaluator:
         )
 
     def run(self, table_output_dir):
-        """Compute metrics and intervals, save tables and return plot inputs."""
+        """Compute the metrics and intervals, write the tables to table_output_dir and return the figure inputs."""
         self.compute_metrics()
         self.compute_prediction_intervals()
         self.save_evaluation_tables(table_output_dir)

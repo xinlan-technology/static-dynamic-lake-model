@@ -10,6 +10,7 @@ from lake_model.experiment.protocol import load_protocol, observation_counts, st
 
 
 def load_raw(config):
+    """Return the loaded inputs, the sample builder and the observation samples."""
     data = MultiStateDataLoader(config).load_all_data()
     processor = NLDASProcessor(config, data['metadata'])
     processor.build_site_mapping()
@@ -21,6 +22,10 @@ class ExperimentData:
     """Raw samples and lake roles of a run, and the object splits of each fit."""
 
     def __init__(self, config, with_glm=False):
+        """Load the protocol and the observation samples, which must match it.
+
+        with_glm: also load the GLM samples of R at the 10% sampling rate.
+        """
         self.config = config
         self.protocol = load_protocol(config)
         self.lakes = pd.DataFrame(self.protocol['lakes']).set_index('site_id')
@@ -36,7 +41,7 @@ class ExperimentData:
         self.load_glm(0.10 if with_glm else 0.0)
 
     def load_glm(self, rate):
-        """Load the GLM samples of the R lakes at one sampling rate; they replace those of any other rate."""
+        """Load the GLM samples of the R waterbodies at one sampling rate (none at 0), replacing those loaded before."""
         self.glm, self.glm_rate = [], 0.0
         if rate:
             self.glm = self.builder.create_glm_samples(
@@ -57,14 +62,20 @@ class ExperimentData:
         return obs, glm, {role: sorted(ids) for role, ids in objects.items()}
 
     def subset(self, samples, objects):
+        """Return the samples of the waterbodies of the given lake objects, in their original order."""
         sites = set(self.lakes.index[self.lakes.Hylak_id.isin(objects)])
         return [s for s in samples if str(s['site_id']) in sites]
 
     def role(self, role):
+        """Return the observation samples of one role: R, S, C or T."""
         return self.subset(self.samples, set(self.lakes.loc[self.lakes.role == role, 'Hylak_id']))
 
     def partition(self, fold=0):
-        """Return observation splits (train/early-stop/held-out), GLM splits and object ids; fold 0 is the final fit."""
+        """Return the observation splits, GLM splits and lake objects of one fit; fold 0 is the final fit.
+
+        Splits: 'train' for gradient updates, 'val' for early stopping, 'test' the held-out fold (empty for fold 0).
+        The GLM splits have no 'test' and are None when no GLM samples are loaded.
+        """
         r = self.lakes[self.lakes.role == 'R']
         held = set(r.loc[r.fold == fold, 'Hylak_id']) if fold else set()
         available = r[~r.Hylak_id.isin(held)].groupby('Hylak_id').first()
@@ -86,7 +97,7 @@ class ExperimentData:
         return splits, glm, groups
 
     def downstream_splits(self):
-        """Return the observation samples of the final fit and of S, C and T; 'val' is C and 'test' is T."""
+        """Return the observation samples: 'train' R fit, 'early_stop' R stop, 'selection' S, 'val' C and 'test' T."""
         splits, _, _ = self.partition()
         return {'train': splits['train'], 'val': self.role('C'), 'test': self.role('T'),
                 'early_stop': splits['val'], 'selection': self.role('S')}

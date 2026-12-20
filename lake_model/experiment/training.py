@@ -33,9 +33,10 @@ def search_specs(config):
 
 
 def predict(model, checkpoint, samples, encoder, depth_grid, lakes, device):
-    """Predict measured target rows with the model's own training-fold statistics."""
+    """Return one row per observed temperature; the checkpoint gives the normalization statistics and embedding use."""
     model.eval()
-    loader = DataLoader(LakeTemperatureDataset(samples, checkpoint['normalization_stats']),
+    loader = DataLoader(LakeTemperatureDataset(samples, checkpoint['normalization_stats'],
+                                               checkpoint.get('use_embedding', True)),
                         batch_size=128, shuffle=False, num_workers=0)
     records = []
     with torch.inference_mode():
@@ -55,6 +56,7 @@ def predict(model, checkpoint, samples, encoder, depth_grid, lakes, device):
 
 
 def join_predictions(tables):
+    """Join the pred_ columns of the encoder tables, whose rows must be identical."""
     result = tables[0]
     shared = KEYS + ['Hylak_id', 'depth_value', 'true_temp']
     for table in tables[1:]:
@@ -64,8 +66,12 @@ def join_predictions(tables):
     return result
 
 
-def run_fits(context, folds, device, sampling_rate=0.10):
-    """Train the missing fits; an existing checkpoint is reused when it holds the hyperparameters of the search."""
+def run_fits(context, folds, device, sampling_rate=0.10, use_embedding=True, root=None):
+    """Train the fits of the given folds whose model files are missing; existing model files are checked and reused.
+
+    An existing file must hold the encoder, seed, GLM rate, embedding use and hyperparameters of its fit.
+    use_embedding: False fits without the embedding; root: the folder of the fits in place of the run folder.
+    """
     config = context.config
     specs = search_specs(config)
     rate = float(sampling_rate)
@@ -74,14 +80,14 @@ def run_fits(context, folds, device, sampling_rate=0.10):
     for fold in folds:
         obs, glm, groups = context.partition(fold)
         seed = config.training.seed + 100 * fold
-        folder = fit_folder(config, fold, rate)
+        folder = fit_folder(config, fold, rate, root)
         members = [dict(fit_role=role, Hylak_id=obj) for role, objects in groups.items() for obj in objects]
         write_csv_atomic(pd.DataFrame(members), folder / 'fit_objects.csv')
         for enc in ENCODER_TYPES:
             started = time.monotonic()
             path = folder / f'model_{enc}.pth'
             if path.exists():
-                model, checkpoint = load_base_checkpoint(path, enc, device, seed, rate)
+                model, checkpoint = load_base_checkpoint(path, enc, device, seed, rate, use_embedding)
                 if ((checkpoint['best_params'], checkpoint['model_config'])
                         != (specs[enc].best_params, specs[enc].model_config)):
                     raise ValueError(f'{path} does not hold the hyperparameters of search/{enc}/best_params.json; '
@@ -90,8 +96,8 @@ def run_fits(context, folds, device, sampling_rate=0.10):
             else:
                 print(f'Training fold={fold}, encoder={enc}, GLM={rate:.0%}', flush=True)
                 train_fixed_model(config, specs[enc], obs, glm, device, path,
-                                  folder / 'histories' / enc, seed, rate)
-                model, checkpoint = load_base_checkpoint(path, enc, device, seed, rate)
+                                  folder / 'histories' / enc, seed, rate, use_embedding)
+                model, checkpoint = load_base_checkpoint(path, enc, device, seed, rate, use_embedding)
             elapsed = (time.monotonic() - started) / 3600
             print(f'Completed fold={fold}, encoder={enc}, GLM={rate:.0%}: {elapsed:.2f} hours', flush=True)
             del model, checkpoint
@@ -117,30 +123,38 @@ def collect_oof(context, device):
         rows['fold'] = fold
         per_fold.append(rows)
     oof = pd.concat(per_fold, ignore_index=True)
-    if oof.duplicated(KEYS).any() or set(oof.site_id) != set(context.lakes.index[(context.lakes.role == 'R') & (context.lakes.fold > 0)]):
+    if oof.duplicated(KEYS).any() or set(oof.site_id) != set(
+            context.lakes.index[(context.lakes.role == 'R') & (context.lakes.fold > 0)]):
         raise ValueError('OOF predictions do not cover the fold lakes of R exactly once')
     if (oof.groupby('Hylak_id').fold.nunique() != 1).any():
         raise ValueError('An object crosses OOF folds')
     return oof
 
 
-def predict_final(context, role, device, sampling_rate=0.10):
-    """Predict the rows of one role with the four final R models of a sampling rate."""
+def predict_final(context, role, device, sampling_rate=0.10, use_embedding=True, root=None):
+    """Predict the rows of one role with the four final R models of a sampling rate.
+
+    use_embedding and root: as in run_fits.
+    """
     config = context.config
     rate = float(sampling_rate)
-    folder = fit_folder(config, 0, rate)
+    folder = fit_folder(config, 0, rate, root)
     tables = []
     for enc in ENCODER_TYPES:
         path = folder / f'model_{enc}.pth'
-        model, checkpoint = load_base_checkpoint(path, enc, device, config.training.seed, rate)
+        model, checkpoint = load_base_checkpoint(path, enc, device, config.training.seed, rate, use_embedding)
         tables.append(predict(model, checkpoint, context.role(role), enc,
                               context.protocol['depth_grid'], context.lakes, device))
         del model
     return join_predictions(tables)
 
 
-def fit_folder(config, fold, rate):
-    root = config.fixed.output_path
+def fit_folder(config, fold, rate, root=None):
+    """Return the model folder of a fit: selection/fold_<k>, root itself (final fit at 10%) or sampling/rate_<nnn>.
+
+    root: the run folder unless given.
+    """
+    root = root or config.fixed.output_path
     if fold:
         return root / f'selection/fold_{fold}'
     if rate == 0.10:

@@ -8,7 +8,11 @@ __pycache__/
 *.log
 *.pth
 *.nc
+*.npy
+*.npz
 /Lake_Temperature_Models_*/
+/Lake_Temperature_Analysis_*/
+/Lake_Temperature_Sensitivity_*/
 .venv/
 venv/
 env/

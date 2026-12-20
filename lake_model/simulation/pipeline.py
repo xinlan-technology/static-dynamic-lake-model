@@ -26,7 +26,7 @@ class LakeTemperatureSimulator:
         self.device = device
 
     def load_models(self):
-        """Load all base models, the ensemble model and the interval calibration."""
+        """Load the four final base models, the selected ensemble and the interval calibration."""
         print_banner("Loading Models")
 
         self.base_models, checkpoints = load_base_models(self.config, self.device)
@@ -89,7 +89,7 @@ class LakeTemperatureSimulator:
         ]
 
     def create_sample(self, site_id: str, date: pd.Timestamp, static_features: np.ndarray) -> Dict:
-        """Return the sample of one site and date, or None when the weather window ending on date is incomplete.
+        """Return the sample of one site and date, or None without a complete, finite weather window ending on date.
 
         static_features: the lake's HydroLAKES inputs after preprocess_static_features, before normalization.
         """
@@ -117,7 +117,10 @@ class LakeTemperatureSimulator:
         }
 
     def predict_batch(self, samples: List[Dict]) -> Dict[str, np.ndarray]:
-        """Return 'temp', 'lower' and 'upper' arrays [batch_size, num_depths] for a non-empty list of samples."""
+        """Return the ensemble prediction 'temp' and interval bounds 'lower' and 'upper' [batch_size, num_depths].
+
+        samples: a non-empty list of create_sample results.
+        """
         batch = {
             key: torch.FloatTensor(np.stack([s[key] for s in samples])).to(self.device)
             for key in ('static_features', 'met_features', 'embedding')
@@ -154,7 +157,7 @@ class LakeTemperatureSimulator:
     def run_simulation(self, batch_size: int = 256) -> pd.DataFrame:
         """Return one row per common site and date, in _result_columns() order.
 
-        Depths below a lake's deepest observation are NaN.
+        Depths deeper than the site's observed maximum depth are NaN.
         """
         print_banner("Running Simulation")
 
@@ -243,7 +246,7 @@ class LakeTemperatureSimulator:
         }
 
     def simulation_metadata(self) -> pd.DataFrame:
-        """Return the site_metadata.csv table: one row of lake attributes per simulated site."""
+        """Return the site_metadata.csv table: attributes, observed maximum depth, Hylak_id and role of each site."""
         metadata_columns = [
             'site_id',
             'Pour_long',
@@ -303,5 +306,5 @@ def main():
 
 
 if __name__ == "__main__":
-    with step(Config().fixed.output_path):
+    with step(Config()):
         main()

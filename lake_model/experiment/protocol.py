@@ -39,7 +39,10 @@ def load_protocol(config):
 
 
 def runtime_settings(config):
-    """Return the configuration values that affect fitting, data scope or selection."""
+    """Return the configuration values stored in protocol.json, which load_protocol compares with the current ones.
+
+    Other values, such as states, lookback_days and num_workers, are not compared.
+    """
     return dict(seed=config.training.seed, glm_sampling_rate=config.training.glm_sampling_rate,
                 search_trials=config.training.search_trials,
                 pretrain_epochs=config.training.pretrain_epochs,
@@ -54,6 +57,7 @@ def observation_counts(samples):
 
 
 def validate_roles(lakes):
+    """Check that the role table follows the design of make_roles; raise ValueError otherwise."""
     if not lakes.site_id.is_unique or lakes[['site_id', 'Hylak_id', 'role']].isna().any().any():
         raise ValueError('Lake identities must be complete and unique')
     if set(lakes.role) != {'R', 'S', 'C', 'T'}:
@@ -71,7 +75,7 @@ def validate_roles(lakes):
 
 
 def stratified_order(objects, seed):
-    """Shuffle within depth strata and interleave strata proportionally."""
+    """Return the object ids shuffled within each depth stratum, the strata interleaved in proportion to their size."""
     rng = np.random.default_rng(seed)
     ranked = []
     for _, group in objects.groupby('depth_stratum', sort=True):
@@ -81,7 +85,8 @@ def stratified_order(objects, seed):
 
 
 def make_roles(lakes, seed):
-    """Assign role, tuning role and fold to every HydroLAKES object, stratified by maximum depth."""
+    """Assign role, tuning role and fold to every lake object (Hylak_id), stratified by the largest max_depth of
+    its waterbodies in lake_metadata.csv (<10, 10-<20, >=20 m)."""
     lakes = lakes.copy()
     objects = lakes.groupby('Hylak_id').agg(reported_max_depth=('max_depth', 'max'))
     objects['depth_stratum'] = pd.cut(objects.reported_max_depth, [-np.inf, 10, 20, np.inf],

@@ -5,7 +5,7 @@ from lake_model.config import ENCODER_TYPES
 
 
 def require_training_normalization(observation_stats, checkpoints):
-    """Reject observation inputs whose normalization differs from base-model training."""
+    """Raise ValueError if observation_stats differ from the normalization statistics of the base models."""
     matches, largest = compare_normalization_stats(
         observation_stats, checkpoints[ENCODER_TYPES[0]]['normalization_stats'],
     )
@@ -14,4 +14,3 @@ def require_training_normalization(observation_stats, checkpoints):
             "Observation normalization statistics differ from those of base-model training "
             f"(largest absolute difference {largest:.3g})"
         )
-

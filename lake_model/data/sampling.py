@@ -14,7 +14,11 @@ def _namespace_seed(seed, namespace):
 
 
 def deterministic_prefix_indices(n_items, rate, seed, *namespace):
-    """Return sorted indices of a seeded permutation prefix; a smaller rate gives a subset of a larger one."""
+    """Return, sorted, the first max(1, floor(n_items * rate)) entries of a permutation of range(n_items).
+
+    The permutation is seeded by seed and namespace and does not depend on rate, so a smaller rate gives
+    a subset of a larger one.
+    """
     if n_items == 0:
         return np.empty(0, dtype=np.int64)
 

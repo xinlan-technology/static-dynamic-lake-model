@@ -1,4 +1,4 @@
-"""Statistical metrics for evaluating lake temperature models."""
+"""Error metrics, lake-object bootstrap intervals, lake-weighted row weights and the weighted quantile."""
 
 import numpy as np
 import pandas as pd
@@ -10,7 +10,7 @@ BOOTSTRAP_SEED = 42
 
 
 def group_column(data):
-    """Return the lake-object column; every row must name its HydroLAKES object."""
+    """Return the lake-object column (Hylak_id); every row must name its lake object."""
     if 'Hylak_id' not in data or data.Hylak_id.isna().any():
         raise ValueError('Missing HydroLAKES object in statistical analysis')
     return 'Hylak_id'
@@ -22,7 +22,7 @@ def sample_counts(data):
 
 
 def error_summary(data, prediction_column):
-    """Calculate pooled and equal-lake error metrics over the finite rows of one prediction column."""
+    """Return the counts, pooled RMSE, lake-weighted RMSE and mean bias over the finite rows of a prediction column."""
     observed = pd.to_numeric(data['true_temp'], errors='coerce')
     predicted = pd.to_numeric(data[prediction_column], errors='coerce')
     valid = np.isfinite(observed) & np.isfinite(predicted)
@@ -49,7 +49,7 @@ def error_summary(data, prediction_column):
 
 
 def calculate_ensemble_site_metrics(predictions_df, metadata):
-    """Calculate the ensemble RMSE of each site, joined to its metadata row."""
+    """Return the ensemble RMSE of each waterbody (site_id), joined to its metadata row."""
     site_data = predictions_df[
         ['site_id', 'true_temp', 'pred_ensemble']
     ].copy()
@@ -72,8 +72,15 @@ def calculate_ensemble_site_metrics(predictions_df, metadata):
     )
 
 
-def bootstrap_metrics_by_lake(predictions_df, comparison_pairs=()):
-    """Return lake-clustered bootstrap intervals of RMSE and of (model, reference) pairs, model minus reference."""
+def bootstrap_metrics_by_lake(predictions_df, comparison_pairs=(), with_bias=False):
+    """Return lake-object bootstrap intervals for every pred_ column and for paired differences, model minus reference.
+
+    A replicate resamples the lake objects with replacement and keeps all their rows; the draws come from one
+    generator seeded with BOOTSTRAP_SEED in each call. Metrics: observation_weighted_rmse (pooled RMSE) and
+    lake_weighted_rmse. comparison_pairs: (model, reference) names without the pred_ prefix.
+    with_bias: also return the mean bias (predicted minus observed over the observations) as the metric 'bias',
+    from the same resampled lake objects.
+    """
     prediction_columns = {
         column[5:]: column
         for column in predictions_df.columns
@@ -92,6 +99,7 @@ def bootstrap_metrics_by_lake(predictions_df, comparison_pairs=()):
             f"Non-finite values are not allowed in lake-level bootstrap: {invalid_counts}"
         )
 
+    # Lake-object index k of the resampling draws is the k-th id in string order
     bootstrap_data = pd.DataFrame({'cluster_id': predictions_df[group_column(predictions_df)].astype(str).to_numpy()})
     lake_ids = np.sort(bootstrap_data['cluster_id'].unique())
     n_lakes = len(lake_ids)
@@ -162,6 +170,26 @@ def bootstrap_metrics_by_lake(predictions_df, comparison_pairs=()):
             lake_weighted_samples
         )
     }
+    if with_bias:
+        error_data = pd.DataFrame(
+            prediction_matrix - observed[:, None],
+            columns=model_names,
+        )
+        error_data.insert(
+            0,
+            'cluster_id',
+            bootstrap_data['cluster_id'].to_numpy(),
+        )
+        error_sums = (
+            error_data.groupby('cluster_id', sort=True)[model_names]
+            .sum()
+            .reindex(lake_ids)
+            .to_numpy(dtype=np.float64)
+        )
+        metric_definitions['bias'] = (
+            error_sums.sum(axis=0) / observation_counts.sum(),
+            error_sums[sampled_lake_indices].sum(axis=1) / sampled_observation_counts[:, None]
+        )
 
     interval_rows = []
     for metric_name, (estimates, bootstrap_samples) in metric_definitions.items():
@@ -203,6 +231,7 @@ def bootstrap_metrics_by_lake(predictions_df, comparison_pairs=()):
                 quantiles,
             )
             comparison_rows.append({
+                'model': ensemble_model_name,
                 'base_model': base_model_name,
                 'metric': metric_name,
                 'estimate': (
@@ -218,7 +247,7 @@ def bootstrap_metrics_by_lake(predictions_df, comparison_pairs=()):
 
 
 def lake_balanced_weights(data):
-    """Give every lake equal total weight within the supplied rows."""
+    """Return row weights that give every lake object the same total weight; they sum to 1."""
     key = group_column(data)
     counts = data.groupby(key)[key].transform('size').to_numpy()
     weights = 1.0 / counts.astype(np.float64)
@@ -226,7 +255,10 @@ def lake_balanced_weights(data):
 
 
 def weighted_quantile(values, weights, probability):
-    """Return the left-continuous weighted empirical quantile."""
+    """Return the left-continuous weighted quantile.
+
+    It is the smallest value whose cumulative weight reaches probability x the total weight.
+    """
     if not 0 < probability < 1:
         raise ValueError("probability must be between zero and one")
     values = np.asarray(values, dtype=np.float64)

@@ -1,4 +1,4 @@
-"""Load trained models and generate evaluation predictions."""
+"""Predict C and T with the final models and the selected ensemble, and match the GLM temperatures to T."""
 
 from dataclasses import dataclass
 
@@ -18,7 +18,10 @@ from lake_model.training.trainer import move_batch
 
 
 def lakes_per_depth(mask, site_ids):
-    """Count distinct lakes with at least one observation at each depth."""
+    """Count, at each depth, the distinct ids with an observation; mask [samples, depths], one id per sample.
+
+    count_samples_by_depth passes Hylak_id, so the counts are lake objects.
+    """
     mask = np.asarray(mask, dtype=bool)
     _, lake_codes = np.unique(np.asarray(site_ids, dtype=str), return_inverse=True)
     observed = np.zeros((lake_codes.max(initial=-1) + 1, mask.shape[1]))
@@ -28,7 +31,7 @@ def lakes_per_depth(mask, site_ids):
 
 @dataclass(frozen=True)
 class InferenceArtifacts:
-    """Predictions and supporting data needed for evaluation."""
+    """Predictions on C and T and the values that PerformanceEvaluator needs."""
 
     depth_grid: np.ndarray
     sample_counts: dict
@@ -42,14 +45,14 @@ class InferenceArtifacts:
 
 
 class PerformanceInference:
-    """Load evaluation data and models, then run evaluation inference."""
+    """Predict C and T with the four final models and the selected ensemble."""
 
     def __init__(self, config, device):
         self.config = config
         self.device = device
 
     def load_data(self):
-        """Load observations and build evaluation dataloaders."""
+        """Load the observation samples and build the C and T loaders, with statistics recomputed from R fit."""
         print_banner('Loading Data')
         self.data, self.obs_splits = load_observation_splits(self.config)
         self.depth_grid = np.asarray(self.data['depth_grid'])
@@ -73,7 +76,7 @@ class PerformanceInference:
         )
 
     def load_models(self):
-        """Load and validate the base models and the selected ensemble."""
+        """Load the final models and the selected ensemble; the models must use the recomputed statistics."""
         print_banner('Loading Models')
 
         self.base_models, checkpoints = load_base_models(self.config, self.device)
@@ -109,7 +112,7 @@ class PerformanceInference:
             )
 
     def _predict_loader(self, dataloader, description):
-        """Return aligned base and ensemble predictions for one loader."""
+        """Return one row per observed temperature with the predictions of the four encoders and the ensemble."""
         all_results = []
 
         with torch.no_grad():
@@ -165,7 +168,7 @@ class PerformanceInference:
         return predictions
 
     def compute_predictions(self):
-        """Compute calibration (validation) and test predictions."""
+        """Predict C and T, and match the GLM temperatures to the T rows."""
         print_banner('Computing Predictions')
         self.validation_predictions_df = self._predict_loader(
             self.validation_loader,
@@ -182,7 +185,7 @@ class PerformanceInference:
         print(f"Generated {len(self.predictions_df)} test predictions")
 
     def get_artifacts(self):
-        """Return test predictions and their supporting evaluation data."""
+        """Return the predictions and the values that PerformanceEvaluator needs."""
         return InferenceArtifacts(
             depth_grid=self.depth_grid,
             sample_counts=self.sample_counts,
@@ -196,7 +199,7 @@ class PerformanceInference:
         )
 
     def run(self):
-        """Run data loading, model loading and evaluation inference."""
+        """Load the inputs and models, predict C and T, and return the InferenceArtifacts."""
         self.load_data()
         self.load_models()
         self.count_samples_by_depth()

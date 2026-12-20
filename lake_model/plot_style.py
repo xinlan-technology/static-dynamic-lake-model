@@ -37,7 +37,9 @@ FIGURE_SECTIONS = {
 
 
 def figure_directory(root, section):
+    """Return root/figures/<numbered folder of the section>; root is the run folder."""
     return root / 'figures' / FIGURE_SECTIONS[section]
+
 
 # Lake attribute column: (axis label, color, log10 x axis)
 LAKE_ATTRIBUTE_LABELS = {

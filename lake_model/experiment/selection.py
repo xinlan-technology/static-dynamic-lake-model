@@ -25,7 +25,7 @@ def leave_fold_out_weights(oof, depth_grid):
 
 
 def select(context, device):
-    """Write the selected ensemble, the candidate weights and the selection tables."""
+    """Fit the candidates on the OOF predictions, select one on S, and write the ensemble and the selection tables."""
     root = context.config.fixed.output_path
     oof = collect_oof(context, device)
     depth_grid = context.protocol['depth_grid']

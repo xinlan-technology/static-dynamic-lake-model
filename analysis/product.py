@@ -69,7 +69,7 @@ def add_weekly(add, prefix, series, rule):
 
 
 def size(numbers, product):
-    """Waterbodies, dates and waterbody-dates of the product, and the waterbody-dates with the input-range flag."""
+    """Waterbodies and waterbody-dates of the product, and the waterbody-dates with the input-range flag."""
     if product.duplicated(['site_id', 'date']).any():
         raise ValueError('simulation_results.csv repeats a waterbody-date')
     waterbodies, dates, rows = product.site_id.nunique(), product.date.nunique(), len(product)
@@ -79,7 +79,6 @@ def size(numbers, product):
     add = partial(numbers.add, decimals=0, unit='count', sample='product',
                   n={'waterbodies': waterbodies, 'dates': dates}, inputs=['simulation_results'])
     add('product.waterbodies', waterbodies, stat_unit='waterbody', rule='distinct site_id')
-    add('product.dates', dates, stat_unit='date', rule='distinct date')
     add('product.waterbody_dates', rows, stat_unit='waterbody-date', rule='rows')
     add('product.flagged.waterbody_dates', flagged, stat_unit='waterbody-date', rule=f'rows with {FLAG} true')
     numbers.add_percent('product.flagged.share', flagged, rows, 1, sample='product', stat_unit='waterbody-date',

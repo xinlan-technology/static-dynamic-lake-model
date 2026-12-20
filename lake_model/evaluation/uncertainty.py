@@ -10,9 +10,10 @@ from lake_model.evaluation.metrics import group_column, lake_balanced_weights, w
 
 
 PREDICTION_INTERVAL_LEVEL = 0.90
+# A depth layer of C with fewer lake objects or observations than these is pooled with adjacent layers
 MIN_DEPTH_CALIBRATION_LAKES = 10
 MIN_DEPTH_CALIBRATION_OBSERVATIONS = 30
-MINIMUM_SCALE = 1e-6
+MINIMUM_SCALE = 1e-6  # degC, lower bound of uncertainty_scale
 SCALE_TERTILES = ('low', 'middle', 'high')
 KEY_COLUMNS = ('site_id', 'date', 'depth_idx')
 BASE_PREDICTION_COLUMNS = tuple(
@@ -29,7 +30,7 @@ class PredictionIntervalArtifacts:
 
 
 def _prepare_predictions(predictions, split_name):
-    """Validate and normalize one prediction table."""
+    """Select the interval columns, parse the dates, and check that values are finite and keys unique."""
     required = [
         *KEY_COLUMNS,
         'depth_value',
@@ -63,7 +64,7 @@ def _prepare_predictions(predictions, split_name):
 
 
 def _add_model_spread(data):
-    """Add unweighted population spread across the four base models."""
+    """Add model_spread: the population standard deviation of the four encoder predictions."""
     data = data.copy()
     base_predictions = data[
         list(BASE_PREDICTION_COLUMNS)
@@ -73,7 +74,7 @@ def _add_model_spread(data):
 
 
 def _residual_components(data):
-    """Estimate lake-balanced residual and disagreement components."""
+    """Return the lake-weighted mean squared residual and spread, and the residual term sqrt(max(difference, 0))."""
     weights = lake_balanced_weights(data)
     residuals = (
         data['true_temp'].to_numpy(dtype=np.float64)
@@ -87,7 +88,7 @@ def _residual_components(data):
 
 
 def _residual_quantile(data, interval_level):
-    """Return the lake-balanced quantile of the absolute ensemble residuals."""
+    """Return the lake-weighted quantile of the absolute ensemble residuals."""
     return weighted_quantile(
         (data['true_temp'] - data['pred_ensemble']).abs(),
         lake_balanced_weights(data), interval_level,
@@ -95,7 +96,10 @@ def _residual_quantile(data, interval_level):
 
 
 def _pooled_depth_windows(validation):
-    """Map each validation node to the adjacent nodes pooled for its floor, or None for global."""
+    """Map each depth layer of C to the window of adjacent layers pooled for it, or to None if all of C is too small.
+
+    A window holds at least MIN_DEPTH_CALIBRATION_LAKES lake objects and MIN_DEPTH_CALIBRATION_OBSERVATIONS rows.
+    """
     lakes = validation.groupby('depth_idx')[group_column(validation)].unique()
     counts = validation.groupby('depth_idx').size()
 
@@ -106,7 +110,7 @@ def _pooled_depth_windows(validation):
     windows, last = {}, len(lakes) - 1
     for position, depth_idx in enumerate(lakes.index):
         low = high = position
-        # Widen alternately shallower and deeper until the pooled rows suffice
+        # Widen alternately, shallower first, until the pooled rows suffice or all layers are pooled
         while not enough(low, high) and (low > 0 or high < last):
             if low > 0 and (position - low <= high - position or high == last):
                 low -= 1
@@ -117,14 +121,14 @@ def _pooled_depth_windows(validation):
 
 
 def at_nearest_calibrated(values, depth_indices):
-    """Look up per-node values; a node without validation rows uses the nearest calibrated node (shallower on ties)."""
+    """Look up {depth_idx: value} at depth_indices; a missing index takes the nearest one (shallower on ties)."""
     values = pd.Series(values).sort_index()
     distance = np.abs(np.asarray(depth_indices, dtype=int)[..., None] - values.index.to_numpy(int))
     return values.to_numpy()[distance.argmin(axis=-1)]
 
 
 def _fit_calibration(validation, interval_level):
-    """Fit the depth floors, the lake-balanced global multiplier and the residual-quantile comparators."""
+    """Fit on C: residual terms by depth, the factor q, comparator half-widths and the tertile edges of the scale."""
     validation = _add_model_spread(validation)
     if validation[group_column(validation)].nunique() < 2:
         raise ValueError("At least two validation lakes are required")
@@ -198,7 +202,7 @@ def _fit_calibration(validation, interval_level):
 
 
 def _apply_calibration(test, fit, interval_level):
-    """Apply fitted interval parameters to held-out test predictions."""
+    """Apply the calibration to the T rows: bounds, width and coverage of the spread_plus_floor intervals."""
     test = _add_model_spread(test)
     test['residual_floor'] = at_nearest_calibrated(fit['floors'], test['depth_idx'])
     test['floor_source'] = test['depth_idx'].map(fit['floor_sources']).fillna('nearest_calibrated')
@@ -217,7 +221,7 @@ def _apply_calibration(test, fit, interval_level):
 
 
 def _fixed_width_intervals(intervals, method, half_width):
-    """Replace the primary bounds with center ± half_width, which ignores model spread."""
+    """Replace the bounds with center +/- half_width, without the model spread."""
     data = intervals.assign(
         method=method,
         interval_lower=intervals['pred_ensemble'] - half_width,
@@ -229,7 +233,10 @@ def _fixed_width_intervals(intervals, method, half_width):
 
 
 def create_prediction_interval_tables(validation_predictions, test_predictions):
-    """Calibrate on validation lakes; evaluate the intervals and two residual-quantile comparators on test lakes."""
+    """Calibrate the intervals on C and apply them to T; return the T intervals and the calibration table.
+
+    The T intervals hold three methods: spread_plus_floor and the two residual-quantile comparators.
+    """
     validation = _prepare_predictions(validation_predictions, 'validation')
     test = _prepare_predictions(test_predictions, 'test')
     if set(validation[group_column(validation)]).intersection(test[group_column(test)]):
@@ -259,7 +266,7 @@ def create_prediction_interval_tables(validation_predictions, test_predictions):
 
 
 def prediction_bounds(center, model_spread, depth_indices, calibration):
-    """Return lower and upper bounds for centers and model spreads from the calibration table."""
+    """Return the lower and upper bounds for centers, model spreads and depth indices from the calibration table."""
     center = np.asarray(center, dtype=np.float64)
     spread = np.asarray(model_spread, dtype=np.float64)
     if (center.shape != spread.shape or not np.isfinite(center).all()

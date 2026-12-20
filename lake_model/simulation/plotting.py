@@ -1,5 +1,6 @@
 """Figures of the simulation product: stratification heatmap, lake profiles, July maps and prediction intervals."""
 
+import re
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -14,8 +15,7 @@ from lake_model.plot_style import CANDIDATE_LABELS, NEUTRAL, apply_style, close_
 apply_style()
 
 HEATMAP_DEPTHS = [0, 1, 2, 3, 5, 7, 10, 15, 20, 26, 30, 40, 50, 60, 70]  # m
-# Rows that average fewer sites do not read as a regional profile
-MIN_HEATMAP_SITES = 10
+MIN_HEATMAP_SITES = 10  # a heatmap depth row needs predictions of at least this many sites
 
 # 0-based weekly columns holding the 1st of June-October
 MONTH_TICKS = [0, 4, 8, 13, 17]
@@ -23,8 +23,9 @@ MONTH_LABELS = ['Jun', 'Jul', 'Aug', 'Sep', 'Oct']
 
 SPATIAL_DEPTHS = [0, 5, 10, 20]  # m
 
+
 def temperature_limits(values, step=5):
-    """Round outward to enclose all finite plotted temperatures, even a constant array."""
+    """Return color limits: the finite values' range rounded outward to multiples of step, at least one step wide."""
     values = np.asarray(values, dtype=float)
     finite = values[np.isfinite(values)]
     if not finite.size:
@@ -121,6 +122,7 @@ class SimulationVisualizer:
 
     def plot_spatial_maps(self):
         """Plot the 5-year July mean at each of SPATIAL_DEPTHS as separate maps with one color scale and extent."""
+        # Imported here so that analysis/product.py, which imports this module, needs no geopandas
         import geopandas as gpd
         from lake_model.visualization.study_area import load_state_boundaries
         print_banner("Generating Spatial Temperature Maps (July)")
@@ -191,17 +193,18 @@ class SimulationVisualizer:
             stem = f'spatial_july_{target_depth}m_n_sites{len(valid_gdf)}'
             save_figure(fig, self.output_dir / f'{stem}.png', facecolor='white')
             saved.add(stem)
-        self._remove_unsaved_figures('spatial_july_*m_n*', saved)
+        self._remove_unsaved_figures(f'spatial_july_(?:{"|".join(map(str, SPATIAL_DEPTHS))})m_n_sites[0-9]+', saved)
 
     def _remove_unsaved_figures(self, pattern, saved):
-        """Delete the files matching pattern that this run did not save; the names hold run-dependent values."""
-        for extension in ('.png', '.pdf'):
-            for path in self.output_dir.glob(pattern + extension):
-                if path.stem not in saved:
-                    path.unlink()
+        """Delete the .png and .pdf files whose name matches the regular expression pattern in full but is not in
+        saved: figures of an earlier run, whose names hold run-dependent values."""
+        for path in self.output_dir.iterdir():
+            if path.suffix in ('.png', '.pdf') and path.stem not in saved and re.fullmatch(pattern, path.stem):
+                path.unlink()
 
     def _select_representative_sites(self):
-        """Select the site nearest each category's median depth; break ties by site ID."""
+        """Return the site nearest the median observed maximum depth (max_depth of site_metadata.csv) of each depth
+        class; ties go to the first site ID in string order."""
         lake_depths = self.metadata[['site_id', 'max_depth']].copy()
 
         bins = [0, 5, 15, 30, np.inf]
@@ -224,7 +227,10 @@ class SimulationVisualizer:
         return pd.DataFrame(selected)
 
     def plot_individual_lake_profiles(self):
-        """Plot 5-year weekly mean temperatures at up to 5 depths of each representative lake, one file per lake."""
+        """Plot 5-year weekly mean temperatures at up to 5 depths of each representative lake, one file per lake.
+
+        The selected lakes are written to representative_profile_selection.csv.
+        """
         print_banner("Generating Individual Lake Temperature Profiles")
 
         selected_sites = self._select_representative_sites()
@@ -284,12 +290,12 @@ class SimulationVisualizer:
             ax.legend(fontsize=8, loc='upper left', ncol=2, framealpha=0.8)
             ax.grid(True)
 
-
             stem = f'lake_profile_{max_depth:g}m_{site_id}'
             save_figure(fig, self.output_dir / f'{stem}.png', facecolor='white')
             saved.add(stem)
         write_csv_atomic(selected_sites, self.output_dir / 'representative_profile_selection.csv')
-        self._remove_unsaved_figures('lake_profile_*', saved)
+        sites = '|'.join(map(re.escape, sorted(results.site_id.astype(str).unique())))
+        self._remove_unsaved_figures(f'lake_profile_[0-9.]+m_(?:{sites})', saved)
 
     def run(self):
         """Load the product and plot the heatmap, the lake profiles and the maps."""
@@ -301,10 +307,13 @@ class SimulationVisualizer:
 
 
 def plot_prediction_intervals(config, product):
-    """Plot the daily prediction interval and the T observations of the best-observed case of each depth band.
+    """Plot the daily ensemble prediction, its interval and the T observations of one case per depth band.
 
+    A band's case is the site, year and depth with the most T observations; ties go to the first site ID in string
+    order, then to the lowest year and depth. The cases are written to performance_tables/interval_case_selection.csv.
     product: the simulation_results.csv table.
     """
+    # Imported here so that analysis/product.py, which imports this module, needs no torch
     from lake_model.checkpoints import load_selected_ensemble
     root = config.fixed.output_path
     selected = load_selected_ensemble(config)[1]['selected_candidate']
@@ -314,7 +323,8 @@ def plot_prediction_intervals(config, product):
     t['date'] = pd.to_datetime(t.date)
     t['year'] = t.date.dt.year
     t['depth_band'] = pd.cut(t.depth_value, [-np.inf, 5, 10, 20, np.inf], right=False)
-    support = t.groupby(['depth_band', 'site_id', 'year', 'depth_value'], observed=True).size().rename('n').reset_index()
+    support = (t.groupby(['depth_band', 'site_id', 'year', 'depth_value'], observed=True).size()
+               .rename('n').reset_index())
     cases = support.sort_values(['n', 'site_id', 'year', 'depth_value'], ascending=[False, True, True, True]).groupby(
         'depth_band', observed=True).head(1)
     write_csv_atomic(cases, root / 'performance_tables/interval_case_selection.csv')
@@ -354,5 +364,5 @@ def main():
 
 
 if __name__ == "__main__":
-    with step(Config().fixed.output_path):
+    with step(Config()):
         main()

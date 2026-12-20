@@ -5,6 +5,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 from pathlib import Path
+
 from lake_model.config import Config
 from lake_model.experiment.protocol import load_protocol
 from lake_model.experiment.workflow import step
@@ -97,10 +98,11 @@ def plot_study_area(df, output_dir):
 
 
 def main():
+    """Plot the study-area figures."""
     config = Config()
     plot_study_area(load_lake_data(config), figure_directory(config.fixed.output_path, 'study_area'))
 
 
 if __name__ == '__main__':
-    with step(Config().fixed.output_path):
+    with step(Config()):
         main()

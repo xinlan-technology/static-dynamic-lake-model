@@ -1,4 +1,4 @@
-"""Read daily NLDAS forcing and extract each lake's lookback window."""
+"""Read daily NLDAS forcing and extract each site's lookback window."""
 
 import re
 
@@ -6,11 +6,12 @@ import numpy as np
 import pandas as pd
 
 
+# Daily NLDAS model inputs, in input order
 MET_FEATURES = ['ShortWave', 'LongWave', 'AirTemp', 'RelHum', 'WindSpeed', 'Rain', 'Snow']
 
 
 class NLDASProcessor:
-    """Map lakes to NLDAS files and extract complete daily weather windows."""
+    """Map sites to NLDAS files and extract complete daily weather windows."""
 
     def __init__(self, config, metadata_df):
         self.config = config.fixed
@@ -45,7 +46,11 @@ class NLDASProcessor:
             print(f'Warning: {missing} sites have no NLDAS mapping')
 
     def load_nldas_file(self, coord_key, folder):
-        """Return one grid cell's daily forcing table, or None if its file is missing; cached by folder and cell."""
+        """Return one grid cell's daily forcing table, or None if its file is missing.
+
+        The file is looked for in the folder, then directly in nldas_path. Results are cached by folder
+        and cell.
+        """
         key = (folder, coord_key)
         if key in self.nldas_cache:
             return self.nldas_cache[key]
@@ -76,7 +81,11 @@ class NLDASProcessor:
         return data
 
     def get_features_for_date(self, site_id, target_date):
-        """Return the [lookback_days, 7] window ending on target_date, or None unless it is complete and finite."""
+        """Return the float32 [lookback_days, 7] weather window ending on target_date, or None.
+
+        None if the site has no forcing file, a day of the window is missing, or a value is not finite
+        after the gaps are filled.
+        """
         mapping = self.site_to_coord.get(str(site_id))
         if mapping is None:
             return None

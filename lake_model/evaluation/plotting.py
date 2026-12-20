@@ -1,4 +1,4 @@
-"""Render figures from completed performance evaluations."""
+"""Model-comparison figures: sample counts, ensemble weights and RMSE by depth; site RMSE against lake attributes."""
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -10,7 +10,8 @@ from lake_model.plot_style import (CANDIDATE_LABELS, LAKE_ATTRIBUTE_LABELS, MODE
                                    apply_style, save_figure)
 
 
-REPRESENTATIVE_DEPTHS = (0, 0.5, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70)
+REPRESENTATIVE_DEPTHS = (0, 0.5, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70)  # m; the figures use the nearest grid layers
+# (split, marker, label, color) of each subset in the sample-count figure
 SPLIT_STYLES = (
     ('train', 'o', 'R fit', PALETTE['blue']), ('early_stop', 'x', 'R stop', PALETTE['orange']),
     ('selection', 'd', 'S', PALETTE['purple']), ('val', 's', 'C', PALETTE['green']),
@@ -21,7 +22,7 @@ apply_style()
 
 
 def get_representative_depth_indices(depth_grid):
-    """Return unique grid indices nearest to representative depths."""
+    """Return the grid indices nearest to REPRESENTATIVE_DEPTHS, without repeats, and their depths."""
     indices = []
     for target in REPRESENTATIVE_DEPTHS:
         idx = np.argmin(np.abs(depth_grid - target))
@@ -67,7 +68,7 @@ class PerformancePlotter:
         return fig, ax, rep_indices, np.arange(len(rep_indices)), depth_labels
 
     def plot_sample_distribution(self, output_path):
-        """Plot R fit, R stop, S, C and T sample counts by depth."""
+        """Plot the number of samples observed at each representative depth in R fit, R stop, S, C and T."""
         fig, ax, rep_indices, y_positions, depth_labels = self._depth_profile_axes()
         for split, marker, label, color in SPLIT_STYLES:
             ax.plot(
@@ -83,7 +84,7 @@ class PerformancePlotter:
         save_figure(fig, output_path)
 
     def plot_ensemble_weights(self, output_path):
-        """Plot the ensemble weights by depth, or as bars when every depth has the same weights."""
+        """Plot the ensemble weights at the representative depths, or as bars if all depths have the same weights."""
         if np.allclose(self.learned_weights, self.learned_weights[0]):
             fig, ax = plt.subplots(figsize=(5, 3.5))
             names = [MODEL_STYLES[name][2] for name in ENCODER_TYPES]
@@ -109,7 +110,7 @@ class PerformancePlotter:
         save_figure(fig, output_path)
 
     def plot_depth_rmse(self, output_path):
-        """Plot test RMSE by depth for the base models and the selected ensemble."""
+        """Plot the pooled RMSE on T at the representative depths observed in T, for the encoders and the ensemble."""
         # Wider than the other depth panels: the '(n=...)' depth labels need the room
         fig, ax, rep_indices, _, _ = self._depth_profile_axes(width=4.4)
         rep_indices = [idx for idx in rep_indices if self.sample_counts['test'][idx] > 0]

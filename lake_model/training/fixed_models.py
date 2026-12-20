@@ -27,8 +27,12 @@ def train_fixed_model(
     history_dir,
     seed,
     glm_sampling_rate,
+    use_embedding=True,
 ):
-    """Pretrain on GLM samples when glm_sampling_rate > 0, fine-tune on observations, save the checkpoint."""
+    """Pretrain on GLM samples when glm_sampling_rate > 0, fine-tune on observations, save the checkpoint.
+
+    use_embedding: False zeroes the normalized embedding in both stages; the checkpoint stores the value.
+    """
     batch_size = int(spec.best_params['batch_size'])
 
     set_global_seed(seed)
@@ -42,7 +46,8 @@ def train_fixed_model(
         history_dir,
     )
 
-    # Built first (no RNG use) so both stages share observation-train statistics
+    # Built first so that both stages use the statistics of the observation training samples; building
+    # the loaders draws no random numbers
     finetune_seed = int(seed) + 1
     observation_loaders = create_dataloaders(
         config,
@@ -50,6 +55,7 @@ def train_fixed_model(
         batch_size=batch_size,
         seed=finetune_seed,
         num_workers=0,
+        use_embedding=use_embedding,
     )
     if glm_sampling_rate > 0:
         glm_loaders = create_dataloaders(
@@ -58,6 +64,7 @@ def train_fixed_model(
             batch_size=batch_size,
             seed=seed,
             stats=observation_loaders['stats'],
+            use_embedding=use_embedding,
         )
         trainer.pretrain(
             glm_loaders['train'],
@@ -65,6 +72,7 @@ def train_fixed_model(
             epochs=config.training.pretrain_epochs,
         )
 
+    # Reseed so that the dropout draws of fine-tuning do not depend on whether or how long pretraining ran
     set_global_seed(finetune_seed)
     trainer.finetune(
         observation_loaders['train'],
@@ -79,4 +87,5 @@ def train_fixed_model(
         'normalization_stats': observation_loaders['stats'],
         'glm_sampling_rate': float(glm_sampling_rate),
         'training_seed': int(seed),
+        'use_embedding': bool(use_embedding),
     }, checkpoint_path)

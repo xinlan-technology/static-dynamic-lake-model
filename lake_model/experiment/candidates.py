@@ -16,14 +16,17 @@ PREDICTIONS = [f'pred_{enc}' for enc in ENCODER_TYPES]
 
 
 def row_weights(rows):
-    """Row weights that give every lake object the same total weight."""
+    """Return row weights that give every lake object the same total weight; they sum to 1."""
     counts = rows.groupby('Hylak_id').Hylak_id.transform('size').to_numpy()
     weights = 1.0 / counts
     return weights / weights.sum()
 
 
 def convex_weights(rows):
-    """Solve the four-variable simplex least-squares problem over all faces."""
+    """Return the encoder weights (>= 0, sum 1) with the lowest lake-weighted squared error on the rows.
+
+    Each face of the simplex is solved as an equality-constrained least-squares problem; the best feasible one is kept.
+    """
     x, y = rows[PREDICTIONS].to_numpy(float), rows.true_temp.to_numpy(float)
     if len(rows) == 0 or not np.isfinite(x).all() or not np.isfinite(y).all():
         raise ValueError('Weight fitting requires finite, nonempty OOF rows')
@@ -66,6 +69,7 @@ def fit_candidates(oof, depth_grid):
         if supported(rows):
             weights['depth_band'][depths] = convex_weights(rows)
     all_errors = (oof[PREDICTIONS].to_numpy() - oof.true_temp.to_numpy()[:, None]) ** 2
+    # All-depth inverse-MSE weights, used at layers with too little support; 1e-8 only guards against a zero MSE
     global_inverse = 1 / (row_weights(oof) @ all_errors + 1e-8)
     global_inverse /= global_inverse.sum()
     support = []
@@ -91,6 +95,7 @@ def fit_candidates(oof, depth_grid):
 
 
 def apply_candidates(rows, weights):
+    """Return a copy of rows with pred_<name>: the weighted sum of the encoder predictions at each row's depth."""
     result = rows.copy()
     x = rows[PREDICTIONS].to_numpy()
     depths = rows.depth_idx.to_numpy(int)
@@ -100,6 +105,7 @@ def apply_candidates(rows, weights):
 
 
 def select_candidate(rows, weights):
+    """Score every candidate on rows (S); return the selected ensemble, the score table and the scored rows."""
     scored = apply_candidates(rows, weights)
     records = []
     for order, name in enumerate(CANDIDATES):
@@ -115,6 +121,6 @@ def select_candidate(rows, weights):
 
 
 def minimum_ensemble(scores):
-    """Return the ensemble candidate with the lowest object-weighted RMSE; ties go to the first in CANDIDATES."""
+    """Return the ensemble candidate with the lowest lake-weighted RMSE; ties go to the first in CANDIDATES."""
     eligible = [row for row in scores if row['selection_eligible']]
     return min(eligible, key=lambda row: (row['object_weighted_rmse'], row['candidate_order']))['candidate']

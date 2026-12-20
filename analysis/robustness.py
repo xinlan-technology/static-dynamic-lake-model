@@ -1,7 +1,8 @@
 """Table 3 and Table S8 (Sections 3.1.1 and 4): errors of the selected ensemble on T by stratum.
 
-Table 3: attribute tertiles and state groups, with lake-object bootstrap intervals.
-Table S8: months and depth bands, with monthly prediction-interval coverage.
+table_3.csv: Table 3, errors by attribute tertile and state group, with lake-object bootstrap intervals. The mean
+bias of the stratum with the highest lake-weighted RMSE, quoted in the text, goes only to paper_numbers.json.
+table_S8.csv: Table S8, errors by month and depth band, with the monthly prediction-interval coverage.
 """
 
 import calendar
@@ -9,10 +10,9 @@ import calendar
 import numpy as np
 import pandas as pd
 
-from analysis.common import (DEPTH_BANDS, TERTILE_LABELS, add_errors, depth_bands, read_csv, tertile_groups,
+from analysis.common import (DEPTH_BANDS, ERRORS, TERTILE_LABELS, add_errors, depth_bands, read_csv, tertile_groups,
                              waterbodies, write_table)
-from lake_model.evaluation.metrics import (BOOTSTRAP_CONFIDENCE_LEVEL, BOOTSTRAP_SEED, bootstrap_metrics_by_lake,
-                                           error_summary)
+from lake_model.evaluation.metrics import BOOTSTRAP_CONFIDENCE_LEVEL, bootstrap_metrics_by_lake, error_summary
 
 PREDICTION = 'pred_ensemble'
 INTERVAL_METHOD = 'spread_plus_floor'
@@ -30,12 +30,14 @@ STATE_REGIONS = {
     'ND': 'ND_SD', 'SD': 'ND_SD',
 }
 CI = f'{BOOTSTRAP_CONFIDENCE_LEVEL:.0%} CI'
+# Quantile of each interval bound over the bootstrap replicates, as in analysis.common.add_intervals.
+QUANTILES = {'lower': (1 - BOOTSTRAP_CONFIDENCE_LEVEL) / 2, 'upper': (1 + BOOTSTRAP_CONFIDENCE_LEVEL) / 2}
 WATERBODY_INPUTS = ['site_roles', 'site_metadata', 'lake_metadata']
 TEST_INPUTS = ['test_predictions', *WATERBODY_INPUTS]
 
 
 def run(context):
-    """Write table_3.csv and table_S8.csv and add their numbers."""
+    """Write table_3.csv (Table 3) and table_S8.csv (Table S8) and add their numbers."""
     lakes = waterbodies(context)
     rows = read_csv(context.file('test_predictions'),
                     usecols=['site_id', 'Hylak_id', 'date', 'depth_value', 'true_temp', PREDICTION])
@@ -79,30 +81,33 @@ def strata(numbers, rows, lakes):
 
 
 def table_3(context, rows, lakes):
-    """Table 3: lake objects, lake-weighted and pooled RMSE with bootstrap intervals per stratum."""
+    """Table 3: lake objects, lake-weighted and pooled RMSE with bootstrap intervals per stratum; also the mean
+    bias of the stratum with the highest lake-weighted RMSE."""
     numbers = context.numbers
-    table = []
+    table, summaries = [], {}
     for attribute, stratum, prefix, sample, group in strata(numbers, rows, lakes):
         summary = error_summary(group, PREDICTION)
+        summaries[prefix] = summary, sample
         texts = add_errors(numbers, prefix, summary, ('lake_objects', 'lake_rmse', 'pooled_rmse'), 3, sample,
                            TEST_INPUTS)
-        add_errors(numbers, prefix, summary, ('bias',), 2, sample, TEST_INPUTS)
         intervals = bootstrap_metrics_by_lake(group[['Hylak_id', 'true_temp', PREDICTION]])[0]
         for interval in intervals.itertuples():
             name = 'lake_rmse' if interval.metric == 'lake_weighted_rmse' else 'pooled_rmse'
+            _, unit, stat_unit, rule = ERRORS[name]
             n = {'lake_objects': interval.n_lakes, 'observations': interval.n_observations,
-                 'resamples': interval.n_bootstrap}
+                 'bootstrap_replicates': interval.n_bootstrap}
             for bound in ('lower', 'upper'):
                 texts[f'{name}_ci_{bound}'] = numbers.add(
-                    f'{prefix}.{name}_ci_{bound}', getattr(interval, f'ci_{bound}'), decimals=3,
-                    unit='degC', sample=sample, stat_unit='lake object', n=n, inputs=TEST_INPUTS,
-                    rule=f'{bound} bound of the {CI} of the {interval.metric} over {interval.n_bootstrap} '
-                         f'resamples of the lake objects, seed {BOOTSTRAP_SEED}')
+                    f'{prefix}.{name}_ci_{bound}', getattr(interval, f'ci_{bound}'), decimals=3, unit=unit,
+                    sample=sample, stat_unit=stat_unit, n=n, inputs=TEST_INPUTS,
+                    rule=f'{QUANTILES[bound]:g} quantile over the lake-object bootstrap replicates of: {rule}')
         row = {'Attribute': attribute, 'Stratum': stratum, 'Lake objects': texts['lake_objects']}
         for label, name in (('Lake-weighted RMSE', 'lake_rmse'), ('Pooled RMSE', 'pooled_rmse')):
             row[f'{label} / Estimate'] = texts[name]
             row[f'{label} / {CI}'] = f"{texts[f'{name}_ci_lower']}–{texts[f'{name}_ci_upper']}"
         table.append(row)
+    top = max(summaries, key=lambda key: np.nan_to_num(summaries[key][0]['lake_weighted_rmse'], nan=-np.inf))
+    add_errors(numbers, top, summaries[top][0], ('bias',), 2, summaries[top][1], TEST_INPUTS)
     write_table(context.out, '3', pd.DataFrame(table))
 
 

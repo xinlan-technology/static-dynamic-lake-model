@@ -12,17 +12,22 @@ from lake_model.models.lake_temperature import LakeTemperatureModel
 NORMALIZATION_FIELDS = ('met_mean', 'met_std', 'static_mean', 'static_std', 'embedding_mean', 'embedding_std')
 
 
-def load_base_checkpoint(checkpoint_path, encoder_type, device, seed, glm_rate):
-    """Load one base model in eval mode; the file must hold the expected encoder, training seed and GLM rate."""
+def load_base_checkpoint(checkpoint_path, encoder_type, device, seed, glm_rate, use_embedding=True):
+    """Load one base model in eval mode and return it with its checkpoint.
+
+    The file must hold the expected encoder, training seed, GLM rate and use_embedding (a file without
+    use_embedding was trained with the embedding), valid normalization statistics and finite weights.
+    """
     checkpoint = torch.load(
         checkpoint_path,
         map_location=device,
         weights_only=False,
     )
-    identity = (checkpoint['encoder_type'], checkpoint['training_seed'], checkpoint['glm_sampling_rate'])
-    if identity != (encoder_type, seed, glm_rate):
-        raise ValueError(f'{checkpoint_path} holds encoder, seed and GLM rate {identity}, '
-                         f'expected {(encoder_type, seed, glm_rate)}')
+    identity = (checkpoint['encoder_type'], checkpoint['training_seed'], checkpoint['glm_sampling_rate'],
+                checkpoint.get('use_embedding', True))
+    if identity != (encoder_type, seed, glm_rate, use_embedding):
+        raise ValueError(f'{checkpoint_path} holds encoder, seed, GLM rate and embedding use {identity}, '
+                         f'expected {(encoder_type, seed, glm_rate, use_embedding)}')
     model_config, stats = checkpoint['model_config'], checkpoint['normalization_stats']
     sizes = {'met': model_config['met_input_dim'], 'static': model_config['static_dim'],
              'embedding': model_config['embedding_dim']}
@@ -51,14 +56,15 @@ def compare_normalization_stats(left, right):
         right_values = np.asarray(right[field], dtype=np.float64)
         if left_values.shape != right_values.shape:
             return False, np.inf
-        # Tolerance of a few float32 ULPs: log1p results can differ slightly between hosts
+        # Relative and absolute tolerance 1e-6, above float32 rounding: log1p can differ slightly between hosts
         matches = matches and np.allclose(left_values, right_values, rtol=1e-6, atol=1e-6)
         largest = max(largest, float(np.abs(left_values - right_values).max(initial=0.0)))
     return matches, largest
 
 
 def load_base_models(config, device):
-    """Load the final R models in encoder order; their normalization statistics must agree."""
+    """Load the final base models (model_<encoder>.pth of the run folder) in encoder order; their normalization
+    statistics must agree."""
     models = {}
     checkpoints = {}
     reference_stats = None

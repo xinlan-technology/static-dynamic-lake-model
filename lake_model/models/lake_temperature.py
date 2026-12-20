@@ -7,14 +7,17 @@ import torch.nn.functional as F
 from typing import Dict
 
 TRANSFORMER_LAYERS = 2
-NUM_LAKE_TYPES = 11
+NUM_LAKE_TYPES = 11  # learned classes of the conditioning network (not the HydroLAKES Lake_type classes)
 MIN_VALID_POINTS = 3
 
 
 class _LSTMStack(nn.Module):
     """Three LSTM layers (hidden, hidden/2, hidden/4), each followed by BatchNorm and dropout."""
     def _add_lstm_stack(self, input_dim: int, hidden_dim: int, dropout: float) -> int:
-        # Attribute names and creation order determine the checkpoint keys and the initialization draws
+        """Add lstm{i}, bn{i} and dropout{i} for i = 1, 2, 3, in that order, and return the output size.
+
+        The names and the order matter; see LakeTemperatureModel.
+        """
         sizes = (input_dim, hidden_dim, hidden_dim // 2, hidden_dim // 4)
         for i in (1, 2, 3):
             setattr(self, f'lstm{i}', nn.LSTM(sizes[i - 1], sizes[i], batch_first=True))
@@ -59,6 +62,7 @@ class PositionalEncoding(nn.Module):
         self.register_buffer('pe', pe)
 
     def forward(self, x):
+        """[batch, seq_len, d_model] -> same shape, with the position encodings added, then dropout"""
         x = x + self.pe[:, :x.size(1), :]
         return self.dropout(x)
 
@@ -235,7 +239,11 @@ ENCODERS = {
 
 
 class LakeTemperatureModel(nn.Module):
-    """Weather encoder with FiLM modulation by lake-type probabilities from static features and embedding."""
+    """Weather encoder with FiLM modulation by lake-type probabilities from static features and embedding.
+
+    Submodule names are part of the checkpoint keys, and the order in which submodules are created
+    fixes the random initialization draws.
+    """
 
     def __init__(self, config: Dict, encoder_type: str):
         super().__init__()
@@ -279,6 +287,11 @@ class LakeTemperatureModel(nn.Module):
         self._initialize_weights()
 
     def forward(self, batch: Dict) -> torch.Tensor:
+        """Return temperatures [batch, n_depths].
+
+        batch: met_features [batch, seq_len, met_input_dim], static_features [batch, static_dim] and
+        embedding [batch, embedding_dim].
+        """
         lake_features = torch.cat([
             batch['static_features'],
             batch['embedding']
@@ -300,6 +313,11 @@ class LakeTemperatureModel(nn.Module):
         return predictions
 
     def _initialize_weights(self):
+        """Draw Xavier-uniform weights and zero the biases of every Linear and LSTM layer, in module order.
+
+        All other parameters keep the PyTorch default initialization: the Conv1d, BatchNorm1d and LayerNorm
+        layers and the packed query, key and value projection of the Transformer self-attention.
+        """
         for module in self.modules():
             if isinstance(module, nn.Linear):
                 nn.init.xavier_uniform_(module.weight)
@@ -323,7 +341,7 @@ class MaskedMSELoss(nn.Module):
         n_valid = valid_mask.sum()
 
         if n_valid < MIN_VALID_POINTS:
-            # A zero loss marks a batch with too few valid points; the trainer skips it
+            # A zero loss marks a batch with too few valid points; the trainer skips its update
             return torch.tensor(0.0, device=predictions.device, requires_grad=True)
 
         squared_error = (predictions - targets) ** 2

@@ -7,7 +7,7 @@ from lake_model.evaluation.plotting import PerformancePlotter
 
 
 def evaluate_models(config, device):
-    """Evaluate the selected predictor on C and T, then save tables and figures."""
+    """Predict C and T, calibrate the intervals on C, and write the evaluation tables and figures."""
     inference_artifacts = PerformanceInference(config, device).run()
     artifacts = PerformanceEvaluator(inference_artifacts).run(
         config.fixed.output_path / 'performance_tables',

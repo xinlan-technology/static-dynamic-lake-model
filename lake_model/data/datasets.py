@@ -14,7 +14,7 @@ from lake_model.data.sampling import deterministic_prefix_indices
 
 
 def preprocess_static_features(features: np.ndarray) -> np.ndarray:
-    """Return a copy with log1p applied to positive skewed HydroLAKES inputs."""
+    """Return a copy of a lake's HydroLAKES inputs with log1p applied to six skewed ones where positive."""
     features = features.copy()
     # Lake_area(1), Shore_len(2), Vol_total(4), Dis_avg(6), Res_time(7), Wshd_area(10)
     for idx in (1, 2, 4, 6, 7, 10):
@@ -26,13 +26,17 @@ def preprocess_static_features(features: np.ndarray) -> np.ndarray:
 class LakeTemperatureDataset(Dataset):
     """Normalized site-date samples."""
 
-    def __init__(self, samples: List[Dict], stats: Dict = None):
-        """stats: normalization means and standard deviations; computed from samples when omitted."""
+    def __init__(self, samples: List[Dict], stats: Dict = None, use_embedding: bool = True):
+        """stats: normalization means and standard deviations; computed from samples when omitted.
+
+        use_embedding: False replaces the normalized embedding with zeros.
+        """
         self.samples = samples
         self.stats = stats if stats is not None else self._compute_stats()
+        self.use_embedding = use_embedding
 
     def _compute_stats(self) -> Dict:
-        """Return float32 means and standard deviations of the three input groups."""
+        """Return float32 means and standard deviations (plus 1e-6) of the three input groups."""
         met_features = []
         static_features = []
         embeddings = []
@@ -47,7 +51,7 @@ class LakeTemperatureDataset(Dataset):
         embeddings = np.vstack(embeddings).astype(np.float32)
 
         def safe_std(arr, axis=0):
-            """Return the population standard deviation, computed in float32."""
+            """Return the population standard deviation, computed in float32; the caller adds 1e-6."""
             mean_val = np.mean(arr, axis=axis, dtype=np.float32)
             diff_sq = (arr - mean_val) ** 2
             var_val = np.mean(diff_sq, axis=axis, dtype=np.float32)
@@ -72,8 +76,12 @@ class LakeTemperatureDataset(Dataset):
         sample = self.samples[idx]
 
         met_features = (sample['met_features'].astype(np.float32) - self.stats['met_mean']) / self.stats['met_std']
-        static_features = (sample['static_features'].astype(np.float32) - self.stats['static_mean']) / self.stats['static_std']
-        embedding = (sample['embedding'].astype(np.float32) - self.stats['embedding_mean']) / self.stats['embedding_std']
+        static_features = ((sample['static_features'].astype(np.float32) - self.stats['static_mean'])
+                           / self.stats['static_std'])
+        embedding = ((sample['embedding'].astype(np.float32) - self.stats['embedding_mean'])
+                     / self.stats['embedding_std'])
+        if not self.use_embedding:
+            embedding = np.zeros_like(embedding)
 
         return {
             'met_features': torch.FloatTensor(met_features),
@@ -96,15 +104,22 @@ class DatasetBuilder:
         self.depth_grid = data_dict['depth_grid']
 
     def _metadata_by_site(self):
-        """Return HydroLAKES metadata indexed by site_id (first row per lake)."""
+        """Return HydroLAKES metadata indexed by site_id (first row per site)."""
         return self.data['metadata'].drop_duplicates('site_id').set_index('site_id')
 
     def create_observation_samples(self) -> List[Dict]:
-        """Create one sample per site-date; each observation goes to the nearest depth-grid layer."""
+        """Create one sample per site-date with a complete weather window.
+
+        Each observation goes to the nearest grid layer (the shallower one if two are equally near);
+        missing temperatures are skipped. If several observations of a site and date fall on one layer,
+        the deepest is kept; the input file is expected to hold at most one temperature per site, date
+        and grid layer.
+        """
         samples = []
         observations = self.data['observations']
         metadata = self._metadata_by_site()
 
+        # Sample order (site_id as text, then date) fixes the float32 statistics and the shuffled batches
         profiles = observations.groupby(['site_id', 'date'], sort=True)
         print(f"Creating observation samples from {len(profiles)} site-date combinations...")
         for idx, ((site_id, date), profile_data) in enumerate(profiles):
@@ -144,14 +159,19 @@ class DatasetBuilder:
         return samples
 
     def create_glm_samples(self, sampling_rate, sampling_seed, allowed_lakes) -> List[Dict]:
-        """Create GLM samples for a seeded subset of each lake's dates, nested across sampling rates."""
+        """Create GLM samples for a seeded subset of each allowed site's dates, nested across sampling rates.
+
+        Dates are drawn from the embedding years. Targets are the GLM temperatures down to the site's
+        maximum observed depth, with missing values masked; dates without a complete weather window are
+        skipped.
+        """
         samples = []
         eligible_lakes = set(map(str, self.data['common_lakes']))
         eligible_lakes.intersection_update(map(str, allowed_lakes))
 
         print(f"Creating GLM samples with {sampling_rate*100:.0f}% sampling...")
 
-        # Sample order (state, then NetCDF site order) determines the shuffled batches for a given seed
+        # Sample order (state, NetCDF site, date) fixes the shuffled batches for a given seed
         embedding_years = sorted(self.data['embeddings'])
         metadata = self._metadata_by_site()
         for state, glm_data in self.data['glm_data'].items():
@@ -203,7 +223,8 @@ class DatasetBuilder:
 
 
 def load_observation_splits(config):
-    """Return the loaded data and the observation samples of each split; 'val' is calibration group C."""
+    """Return the loaded data and the observation splits: 'train' R fit, 'early_stop' R stop, 'selection' S,
+    'val' C and 'test' T."""
     from lake_model.experiment.data import ExperimentData
     context = ExperimentData(config)
     return context.data, context.downstream_splits()
@@ -216,19 +237,26 @@ def create_dataloaders(
     seed=None,
     stats=None,
     num_workers=None,
+    use_embedding=True,
 ) -> Dict:
-    """Return 'train', 'val' and optional 'test' loaders plus the normalization 'stats' they share."""
+    """Return 'train', 'val' and optional 'test' loaders plus the normalization 'stats' they share.
+
+    stats: computed from the training samples when omitted.
+    num_workers: config.training.num_workers, capped at the CPU count, when omitted.
+    use_embedding: False replaces the normalized embedding of every loader with zeros.
+    """
     if seed is None:
         seed = config.training.seed
     if num_workers is None:
         num_workers = min(config.training.num_workers, os.cpu_count() or 1)
     seed = int(seed)
+    # Private generators: the train shuffle and each iterator's seed draw do not use the global torch RNG
     train_generator = torch.Generator().manual_seed(seed)
     validation_generator = torch.Generator().manual_seed(seed + 1)
     test_generator = torch.Generator().manual_seed(seed + 2)
 
-    train_dataset = LakeTemperatureDataset(samples_dict['train'], stats)
-    val_dataset = LakeTemperatureDataset(samples_dict['val'], train_dataset.stats)
+    train_dataset = LakeTemperatureDataset(samples_dict['train'], stats, use_embedding)
+    val_dataset = LakeTemperatureDataset(samples_dict['val'], train_dataset.stats, use_embedding)
 
     dataloaders = {
         'train': DataLoader(
@@ -245,7 +273,7 @@ def create_dataloaders(
     }
 
     if 'test' in samples_dict and samples_dict['test']:
-        test_dataset = LakeTemperatureDataset(samples_dict['test'], train_dataset.stats)
+        test_dataset = LakeTemperatureDataset(samples_dict['test'], train_dataset.stats, use_embedding)
         dataloaders['test'] = DataLoader(
             test_dataset, batch_size=batch_size,
             shuffle=False, num_workers=num_workers,

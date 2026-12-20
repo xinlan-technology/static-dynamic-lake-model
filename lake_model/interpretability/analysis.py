@@ -17,12 +17,14 @@ from lake_model.interpretability.features import (
 )
 from lake_model.io_utils import print_banner, write_csv_atomic, write_npz_atomic
 
+# Seed of the background pool and of the order of the T samples
 GROUPED_DATA_SEED = 43
+# Permutation p of the encoder at index k of ENCODER_TYPES is seeded with GROUPED_PERMUTATION_SEED + 10000 x k + p
 GROUPED_PERMUTATION_SEED = 2000
 
 
 def _model_inputs(samples, stats=None):
-    """Stack float32 (static, met, embedding) inputs, normalized when stats are given."""
+    """Return float32 static [N, 13], met [N, 30, 7] and embedding [N, 64] inputs, normalized when stats are given."""
     arrays = []
     for key, prefix in (('static_features', 'static'), ('met_features', 'met'), ('embedding', 'embedding')):
         values = np.stack([s[key] for s in samples]).astype(np.float32)
@@ -32,27 +34,32 @@ def _model_inputs(samples, stats=None):
     return arrays
 
 
-def build_flat_group_indices():
-    """Map each group to its indices in the flat [287] input: 13 static | 30 days x 7 met (row-major) | 64 embedding."""
+def build_flat_group_indices(feature_groups=PHYSICS_GROUPS):
+    """Map each group to its indices in the flat [287] input: 13 static | 30 days x 7 met (row-major) | 64 embedding.
+
+    feature_groups: groups in the form of PHYSICS_GROUPS; a group may hold inputs of more than one kind.
+    """
     groups = OrderedDict()
-    for name, spec in PHYSICS_GROUPS.items():
-        if 'static_idx' in spec:
-            groups[name] = spec['static_idx']
-        elif 'met_var' in spec:
-            groups[name] = [13 + d * 7 + v for v in spec['met_var'] for d in range(30)]
-        elif 'embed_idx' in spec:
-            groups[name] = [223 + i for i in spec['embed_idx']]
+    for name, spec in feature_groups.items():
+        groups[name] = [
+            *spec.get('static_idx', []),
+            *(13 + d * 7 + v for v in spec.get('met_var', []) for d in range(30)),
+            *(223 + i for i in spec.get('embed_idx', [])),
+        ]
     return groups
 
 
 class GroupedSHAPAnalyzer:
-    """Permutation SHAP of the 8 feature groups; the inputs of a group (30 days if meteorological) switch together."""
+    """Permutation SHAP of the feature groups; the inputs of a group (30 days if meteorological) switch together.
 
-    def __init__(self, config: Config, device, splits):
+    The groups are the 8 of PHYSICS_GROUPS unless feature_groups names others.
+    """
+
+    def __init__(self, config: Config, device, splits, feature_groups=PHYSICS_GROUPS):
         self.config = config
         self.device = device
         self.splits = splits
-        self.group_indices = build_flat_group_indices()
+        self.group_indices = build_flat_group_indices(feature_groups)
 
     def load_models(self):
         """Load the four base models and their shared normalization statistics."""
@@ -62,7 +69,7 @@ class GroupedSHAPAnalyzer:
         print(f"  Loaded {len(self.models)} models; normalization statistics from {ENCODER_TYPES[0].upper()}")
 
     def prepare_data(self):
-        """Normalize self.splits and flatten inputs to [N, 287]."""
+        """Normalize and flatten the R-fit (train) and T (test) samples to [N, 287]."""
         print_banner("Preparing Data")
         train, test = self.splits['train'], self.splits['test']
 
@@ -96,7 +103,11 @@ class GroupedSHAPAnalyzer:
         return np.vstack(results)
 
     def compute_grouped_shap(self, model, test_flat, bg_flat, random_seed, n_permutations=500):
-        """Return SHAP values [n_samples, n_groups, 11 depths]; each permutation draws one background sample."""
+        """Return SHAP values [n_samples, n_groups, 11 depths], averaged over n_permutations random group orders.
+
+        A permutation starts from one background sample and replaces its groups by the test inputs one at a time;
+        each replacement adds the change in prediction to that group.
+        """
         n_groups = len(self.group_indices)
         n_samples = len(test_flat)
         group_keys = list(self.group_indices.keys())
@@ -106,8 +117,12 @@ class GroupedSHAPAnalyzer:
 
         for p in range(n_permutations):
             rng = np.random.default_rng(int(random_seed) + p)
-            perm = rng.permutation(n_groups)
+            # The 8-group order and the background index come first under every grouping,
+            # so permutation p uses the same background sample in all groupings
+            perm = rng.permutation(len(PHYSICS_GROUPS))
             bg = bg_flat[rng.integers(len(bg_flat))]
+            if n_groups != len(PHYSICS_GROUPS):
+                perm = rng.permutation(n_groups)
             current = np.tile(bg, (n_samples, 1))
 
             f_prev = self._predict(model, current)[:, DEPTH_INDICES]
@@ -127,8 +142,10 @@ class GroupedSHAPAnalyzer:
         return shap_values
 
     def run_analysis(self, output_dir: Path, n_background=100, n_permutations=500):
-        """Compute and save the grouped SHAP values of the four encoders on the test samples."""
+        """Compute and save the grouped SHAP values of the four encoders for the T samples.
 
+        The background pool is n_background R-fit samples (all if fewer); the T samples are saved in a seeded order.
+        """
         self.load_models()
         self.prepare_data()
 
@@ -142,6 +159,7 @@ class GroupedSHAPAnalyzer:
         test_flat = self.test_flat[test_idx]
         test_mask = self.test_mask[test_idx]
 
+        # cuDNN is off for the SHAP passes; with it, other GPU kernels run, which can change the values slightly
         cudnn_enabled = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
@@ -169,7 +187,7 @@ class GroupedSHAPAnalyzer:
 
 
 def analyze_correlations(splits, output_dir):
-    """Save the correlations of the 84 inputs over all observation samples; meteorological inputs are 30-day means."""
+    """Save the Pearson correlations of the 84 unnormalized inputs over all observation samples (met: 30-day means)."""
     print_banner("Correlation Analysis")
     all_samples = [sample for samples in splits.values() for sample in samples]
     print(f"  Total samples: {len(all_samples)}")
@@ -198,5 +216,5 @@ def main():
 
 
 if __name__ == "__main__":
-    with step(Config().fixed.output_path):
+    with step(Config()):
         main()

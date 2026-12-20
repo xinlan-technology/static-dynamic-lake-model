@@ -1,16 +1,21 @@
-"""Table 2, Table S2 and Table S3, and the ensemble numbers of Section 3.1.1 (Figure 4b and 4c).
+"""Table 2, Tables S2 and S3, and the ensemble numbers of Section 3.1.1.
 
-Table 2: lake-weighted and pooled RMSE of the ten candidate predictors on T with bootstrap intervals.
-Table S2: paired differences between the selected ensemble and each other candidate on T.
-Table S3: ranges of the encoder-depth weights over the fold-omission refits.
-Text: candidate rankings on T, weights of the selected ensemble (Figure 4b) and its pooled RMSE
-by depth against the four encoders (Figure 4c).
+table_2.csv: Table 2, lake-weighted and pooled RMSE of the ten candidates on T with bootstrap intervals.
+table_S2.csv: Table S2, paired differences between the selected ensemble and each other candidate on T.
+table_selection_scores.csv: RMSE columns of Table S3(a), the six ensembles on S with bootstrap intervals.
+table_S3.csv: weight-range columns of Table S3(a), largest minus smallest weight over the fold-omission refits.
+table_ensemble_weights.csv: Table S3(b), weights of the selected ensemble by depth layer with their smallest and
+largest values over the refits; S3(b) prints the layers that are not fitted as one row.
+Numbers: the selected ensemble, the table cells, the candidate order on T, the selected ensemble against the other
+candidates, weights (Figure 4b), RMSE by depth (Figure 4c) and the weight with the largest range over the refits.
 """
+
+import json
 
 import numpy as np
 import pandas as pd
 
-from analysis.common import LABELS, read_csv, selected_candidate, window_id, write_table
+from analysis.common import LABELS, add_intervals, depth_id, read_csv, selected_candidate, window_id, write_table
 from lake_model.config import ENCODER_TYPES
 from lake_model.evaluation.metrics import bootstrap_metrics_by_lake, error_summary
 from lake_model.experiment.candidates import CANDIDATES, ENSEMBLE_CANDIDATES, apply_candidates
@@ -23,6 +28,7 @@ METRICS = {'lake_rmse': ('lake_weighted_rmse', 'Lake-weighted RMSE', 'lake objec
            'pooled_rmse': ('observation_weighted_rmse', 'Pooled RMSE', 'observation',
                            'sqrt(mean over observations of the squared error)')}
 BOUNDS = {'estimate': '', 'ci_lower': '_ci_lower', 'ci_upper': '_ci_upper'}
+LAYER_WISE = ('depthwise', 'shrunk_depthwise', 'inverse_mse')  # ensembles whose weights are fitted layer by layer
 
 # Depth windows (m, inclusive) of the statements on depth-resolved RMSE and weights.
 RMSE_WINDOWS = ((0, 2), (5, 7), (10, 30))
@@ -31,7 +37,7 @@ WEIGHT_WINDOWS = (('lstm', 'largest', 0, 5), ('cnn_lstm', 'smallest', 0, 3), ('c
 
 
 def run(context):
-    """Add the tables and numbers of this script."""
+    """Add the numbers and tables of this script; Table 2 and Table S2 are written here."""
     add = context.numbers.add
     selected = selected_candidate(context)
     add('S.selected', selected, decimals=None, unit='name', sample='S', stat_unit='lake object', n={},
@@ -58,6 +64,8 @@ def run(context):
     depth_rmse(add, rows)
     selected_weights(add, read_csv(context.file(f'weights_{selected}')), selected)
     weight_ranges(context, add)
+    selection_scores(context)
+    layer_weights(context, add, selected)
 
 
 def inputs(names):
@@ -107,27 +115,17 @@ def candidate_intervals(context, rows, selected):
 
 
 def rankings(add, intervals, pairs, selected, n):
-    """Order of the candidates on T, ranks among the ensembles and the comparisons with the encoders."""
+    """Order of the candidates on T, and the selected ensemble against the lowest candidate and the encoders."""
     sources = inputs(ENSEMBLE_CANDIDATES)
     estimates = intervals.pivot(index='model', columns='metric', values='estimate').loc[list(CANDIDATES)]
     for key, (metric, _, stat_unit, formula) in METRICS.items():
-        values = estimates[metric]
-        add(f'T.order.{key}', list(values.sort_values(kind='stable').index), decimals=None, unit='name',
+        add(f'T.order.{key}', list(estimates[metric].sort_values(kind='stable').index), decimals=None, unit='name',
             sample='T', stat_unit=stat_unit, n=n, rule=f'ten candidates by {formula}, lowest first',
             inputs=sources)
-        ranks = values.loc[list(ENSEMBLE_CANDIDATES)].rank(method='min')
-        for name in ENSEMBLE_CANDIDATES:
-            add(f'T.{name}.ensemble_rank.{key}', int(ranks[name]), decimals=0, unit='rank', sample='T',
-                stat_unit=stat_unit, n=n, rule=f'rank among the six ensembles by {formula}, 1 = lowest',
-                inputs=sources)
-    lake, pooled = estimates[METRICS['lake_rmse'][0]], estimates[METRICS['pooled_rmse'][0]]
+    lake = estimates[METRICS['lake_rmse'][0]]
     add(f'T.{selected}.lake_rmse_above_lowest', lake[selected] - lake.min(), decimals=4, unit='degC',
         sample='T', stat_unit='lake object', n=n, inputs=sources,
         rule='lake-weighted RMSE of the selected ensemble minus the lowest of the ten candidates')
-    below = pooled.loc[list(ENSEMBLE_CANDIDATES)] < pooled.loc[list(ENCODER_TYPES)].min()
-    add('T.ensembles_below_every_encoder.pooled_rmse', int(below.sum()), decimals=0, unit='count',
-        sample='T', stat_unit='observation', n=n, inputs=sources,
-        rule='ensembles whose pooled RMSE is below the pooled RMSE of each of the four encoders')
     encoders = pairs[pairs.base_model.isin(ENCODER_TYPES)]
     add(f'T.{selected}_minus_encoders.ci_upper_below_zero', int((encoders.ci_upper < 0).sum()), decimals=0,
         unit='count', sample='T', stat_unit='lake object', n={**n, 'comparisons': len(encoders)},
@@ -200,7 +198,8 @@ def selected_weights(add, table, selected):
 
 
 def weight_ranges(context, add):
-    """Table S3: largest minus smallest value of each encoder-depth weight over the refits."""
+    """table_S3.csv, the weight-range columns of Table S3(a): largest minus smallest value of each encoder-depth
+    weight over the refits."""
     folds = read_csv(context.file('fold_weights'))
     table = []
     for name, label in REFIT_LABELS.items():
@@ -214,3 +213,78 @@ def weight_ranges(context, add):
                  for stat in ('max', 'mean')]
         table.append([label, *texts])
     write_table(context.out, 'S3', pd.DataFrame(table, columns=['Weighting method', 'Maximum range', 'Mean range']))
+
+
+def selection_scores(context):
+    """table_selection_scores.csv, the RMSE columns of Table S3(a): the six ensembles on S with lake-object
+    bootstrap intervals."""
+    rows = read_csv(context.file('selection_predictions'))
+    intervals = bootstrap_metrics_by_lake(
+        rows[['Hylak_id', 'true_temp', *(f'pred_{name}' for name in ENSEMBLE_CANDIDATES)]])[0]
+    first = intervals.iloc[0]
+    n = {'lake_objects': int(first.n_lakes), 'waterbodies': rows.site_id.nunique(),
+         'observations': int(first.n_observations), 'bootstrap_replicates': int(first.n_bootstrap)}
+    fields = dict(sample='S', n=n, inputs=['selection_predictions'], stats=tuple(METRICS))
+    table = []
+    for name in ENSEMBLE_CANDIDATES:
+        cells = add_intervals(context.numbers, f'S.{name}', intervals[intervals.model.eq(name)], f'pred_{name}',
+                              **fields)
+        table.append([REFIT_LABELS.get(name, LABELS[name]), *(cells[key] for key in METRICS)])
+    write_table(context.out, 'selection_scores', pd.DataFrame(table, columns=[
+        'Weighting method', *(f'{METRICS[key][1]} (°C)' for key in METRICS)]))
+
+
+def layer_weights(context, add, selected):
+    """table_ensemble_weights.csv, Table S3(b): the weight of each encoder in the selected ensemble by depth layer
+    with its smallest and largest value over the refits, and the out-of-fold lake objects of the layer; also the
+    weight with the largest range over the refits. Written when the weights of the selected ensemble are fitted
+    layer by layer."""
+    if selected not in LAYER_WISE:
+        print(f'Table S3(b) is not written: the weights of the selected ensemble ({selected}) are not fitted by layer.')
+        return
+    weights = read_csv(context.file(f'weights_{selected}'))
+    support = read_csv(context.file('weight_support'))
+    folds = read_csv(context.file('fold_weights'))
+    refits = folds[folds.candidate.eq(selected)]
+    if not (np.array_equal(support.depth_idx, np.arange(len(weights)))
+            and np.array_equal(support.depth_m, weights.depth_m)
+            and np.array_equal(weights.depth_m.to_numpy()[refits.depth_idx.to_numpy()], refits.depth_m)):
+        raise ValueError(f'weight_support.csv or fold_weights.csv does not follow the layers of weights_{selected}.csv')
+    grouped = refits.groupby('depth_idx')[list(ENCODER_TYPES)]
+    extremes = {'min': grouped.min().reindex(weights.index), 'max': grouped.max().reindex(weights.index)}
+    # The weight whose range over the refits is largest (the maximum range of Table S3(a)).
+    spread = (extremes['max'] - extremes['min']).to_numpy()
+    at_layer, at_encoder = np.unravel_index(np.nanargmax(spread), spread.shape)
+    largest = 'of the encoder-depth weight with the largest difference between its largest and smallest refit value'
+    where = dict(sample='R out-of-fold', stat_unit='encoder-depth weight', inputs=['fold_weights'],
+                 n={'refits': refits.held_out_fold.nunique(), 'weights': int(np.isfinite(spread).sum())})
+    add(f'fold_refits.{selected}.weight_range.argmax.depth', weights.depth_m.iloc[at_layer], decimals=1, unit='m',
+        rule=f'depth layer {largest}', **where)
+    add(f'fold_refits.{selected}.weight_range.argmax.encoder', ENCODER_TYPES[at_encoder], decimals=None,
+        unit='name', rule=f'encoder {largest}', **where)
+    settings = json.loads(context.file('protocol').read_text())['settings']
+    rows, objects = settings['minimum_weight_rows'], settings['minimum_weight_objects']
+    table = []
+    for layer, depth in enumerate(weights.depth_m):
+        key = f'layer_{depth_id(depth)}'
+        size = {'lake_objects': int(support.n_objects[layer]), 'observations': int(support.n_observations[layer])}
+        lake_objects = add(f'weight_support.{key}.lake_objects', size['lake_objects'], decimals=0, unit='count',
+                           sample='R out-of-fold', stat_unit='lake object', n=size, inputs=['weight_support'],
+                           rule=f'distinct Hylak_id of the out-of-fold rows at the depth layer {depth:g} m')
+        fitted = bool(support.fitted[layer])
+        row = {'Depth (m)': f'{depth:g}', 'Lake objects': lake_objects}
+        fields = dict(decimals=3, unit='weight', sample='R out-of-fold', stat_unit='encoder-depth weight')
+        suffix = '' if fitted else f'; the layer is not fitted and takes the all-depth weights of {selected}'
+        for encoder in ENCODER_TYPES:
+            cell = [add(f'weights.{selected}.{encoder}.{key}', weights[encoder][layer], n=size,
+                        inputs=[f'weights_{selected}'], **fields,
+                        rule=f'weight of {encoder} at the depth layer {depth:g} m{suffix}')]
+            cell += [add(f'fold_refits.{selected}.{encoder}.{key}.{stat}', extremes[stat][encoder][layer],
+                         n={**size, 'refits': refits.held_out_fold.nunique()}, inputs=['fold_weights'], **fields,
+                         rule=f'{stat} over the refits of the weight of {encoder} at the depth layer {depth:g} m; a '
+                              f'refit with fewer than {rows} out-of-fold rows or {objects} lake objects at the '
+                              'layer takes its all-depth weights there')
+                     for stat in ('min', 'max')]
+            row[LABELS[encoder]] = '{} [{}, {}]'.format(*cell)
+        table.append(row)
+    write_table(context.out, 'ensemble_weights', pd.DataFrame(table))
