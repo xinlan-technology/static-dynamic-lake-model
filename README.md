@@ -75,7 +75,7 @@ python -m analysis.export <run folder> --out <export folder>
 | 4 | `experiment.run evaluate` | Interval calibration on C, evaluation on T, the model-comparison figures, and the S and T predictions at all rates |
 | 5 | `interpretability.analysis`, `interpretability.plotting` | Input correlations, grouped SHAP values and their figures |
 | 6 | `simulation.pipeline`, `simulation.plotting`, `visualization.study_area` | Daily temperature profiles with prediction intervals for every waterbody, their figures, and the study-area map and histograms |
-| 7 | `sensitivity.groupings`, `sensitivity.embedding with_embedding`, `without_embedding`, `predict` | Grouped SHAP values under three groupings of the inputs; refits with and without the satellite embeddings, and their predictions |
+| 7 | `sensitivity.groupings`, `sensitivity.embedding with_embedding`, `sensitivity.embedding without_embedding`, `sensitivity.embedding predict` | Grouped SHAP values under three groupings of the inputs; refits with and without the satellite embeddings, and their predictions |
 
 ## Outputs
 
